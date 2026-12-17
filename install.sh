@@ -45,7 +45,7 @@ echo "Installing rex-dispatch in it…"
 # A fresh sandbox may not have curl yet.
 archil sandbox run "$name" -- sh -c "command -v curl >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates >/dev/null; }; curl -fsSL https://raw.githubusercontent.com/$repo/$ref/scripts/server-install.sh -o /tmp/rex-dispatch-install.sh && REX_DISPATCH_REPO=$repo REX_DISPATCH_SANDBOX=$name REX_DISPATCH_REGION=$region sh /tmp/rex-dispatch-install.sh"
 
-archil sandbox ssh-config --install >/dev/null
+archil sandbox ssh-config --install >/dev/null 2>&1
 host="ssh://$name.archil"
 if command -v rex >/dev/null 2>&1 && ! rex hosts list 2>/dev/null | grep -q "$host"; then
   rex hosts add archil "$host" >/dev/null 2>&1 || true
