@@ -90,6 +90,12 @@ func (a *ArchilProvider) Pause(ctx context.Context, name string) error {
 }
 
 func (a *ArchilProvider) Delete(ctx context.Context, name string) error {
+	// A running sandbox has to be stopped before it can be deleted.
+	if st, err := a.status(ctx, name); err == nil && st != "stopped" {
+		if _, err := a.run(ctx, "sandbox", "stop", name, "-o", "json"); err != nil {
+			return err
+		}
+	}
 	_, err := a.run(ctx, "sandbox", "delete", name, "-o", "json")
 	return err
 }

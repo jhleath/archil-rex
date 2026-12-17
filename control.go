@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -34,8 +33,22 @@ type ClientConn struct {
 	bootstrap msg                  // the client's bootstrap payload, without attach_session_ids
 	replay    map[string]msg       // client.* registrations, by method
 	hooks     map[string]func(msg) bool
+	calls     map[string]pendingCall // dispatcher call ID -> origin
+	nextCall  uint64
 	ctx       context.Context
 	cancel    context.CancelFunc
+}
+
+// replayedMethods are requests in which the client tells the server about
+// itself. Every server behind the dispatcher needs to hear them.
+var replayedMethods = map[string]bool{
+	"client.keymap":    true,
+	"client.set_label": true,
+}
+
+type pendingCall struct {
+	u  *Upstream
+	id string // the call ID the server chose
 }
 
 var upgrader = websocket.Upgrader{
@@ -60,6 +73,7 @@ func (d *Dispatcher) serveControl(w http.ResponseWriter, r *http.Request) {
 		upstreams: map[string]*Upstream{},
 		replay:    map[string]msg{},
 		hooks:     map[string]func(msg) bool{},
+		calls:     map[string]pendingCall{},
 		ctx:       ctx, cancel: cancel,
 	}
 	defer c.close()
@@ -230,7 +244,26 @@ func (c *ClientConn) handleRequest(m msg, raw []byte) {
 		return
 	}
 
-	if strings.HasPrefix(method, "client.") && routingID(p) == "" {
+	if method == "client.reply" {
+		// The answer to a server's request that the client perform an
+		// action. It goes back to the server that asked, under the call ID
+		// that server chose.
+		c.mu.Lock()
+		call, ok := c.calls[p.str("call_id")]
+		delete(c.calls, p.str("call_id"))
+		c.mu.Unlock()
+		if ok {
+			p.setStr("call_id", call.id)
+			m.setPayload(p)
+			raw, _ = json.Marshal(m)
+			call.u.Send(id, method, raw)
+			return
+		}
+		c.lobby.Send(id, method, raw)
+		return
+	}
+
+	if replayedMethods[method] {
 		// A registration about the client, such as its keymap. The lobby
 		// answers it, and every backend hears it too.
 		c.mu.Lock()
@@ -444,8 +477,25 @@ func (c *ClientConn) onUpstreamResponse(u *Upstream, method, id string, m msg) {
 // onUpstreamEvent keeps the session list in step with what servers report,
 // then passes the event on.
 func (c *ClientConn) onUpstreamEvent(u *Upstream, m msg) {
+	ev := m.payload()
+	if ev.str("type") == "client_perform_requested" {
+		// A server asks the client to perform an action, such as opening a
+		// URL. Call IDs are only unique per server, so give the call one of
+		// ours and remember where to send the reply.
+		inner := msg{}
+		_ = json.Unmarshal(ev["payload"], &inner)
+		if orig := inner.str("call_id"); orig != "" {
+			c.mu.Lock()
+			c.nextCall++
+			ours := fmt.Sprintf("rex-dispatch-%d", c.nextCall)
+			c.calls[ours] = pendingCall{u: u, id: orig}
+			c.mu.Unlock()
+			inner.setStr("call_id", ours)
+			ev["payload"], _ = json.Marshal(inner)
+			m.setPayload(ev)
+		}
+	}
 	if u.backend != nil {
-		ev := m.payload()
 		switch ev.str("type") {
 		case "session_created":
 			var p struct {

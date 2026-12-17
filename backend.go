@@ -46,8 +46,8 @@ type Manager struct {
 
 	mu       sync.Mutex
 	backends map[string]*Backend
-	order    []string  // backend names in creation order
-	index    sync.Map  // session/window/block ID -> backend name
+	order    []string // backend names in creation order
+	index    sync.Map // session/window/block ID -> backend name
 	kick     chan struct{}
 }
 
