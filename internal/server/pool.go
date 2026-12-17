@@ -488,24 +488,37 @@ func (m *Manager) provision(b *Backend, from string, then func(ctx context.Conte
 // Claim takes a backend for a new session: a spare when one exists,
 // otherwise a new one. It returns at once.
 func (m *Manager) Claim() *Backend {
-	// Archil pauses a sandbox that sits idle, spares included, and resuming
-	// one takes far longer than forking the template afresh. So a spare
-	// that's been paused is retired rather than claimed.
+	// Archil pauses a sandbox that sits idle, spares included. Resuming a
+	// paused spare takes a few seconds, where forking afresh takes twenty,
+	// so a paused spare is still claimed, and woken at once. A running one
+	// is better still.
 	machines := m.machineStatuses()
 	m.mu.Lock()
 	var pick *Backend
 	var stale []*Backend
+	rank := func(b *Backend) int {
+		switch st := machines[b.Name]; {
+		case !b.Ready:
+			return 1 // still being forked
+		case st == "" || st == "running":
+			return 3
+		case st == "paused":
+			return 2
+		default:
+			return 0 // pausing, stopped, or gone
+		}
+	}
 	for _, name := range append([]string(nil), m.order...) {
 		b := m.backends[name]
 		if !b.Spare {
 			continue
 		}
-		if st := machines[b.Name]; b.Ready && st != "" && st != "running" {
+		if rank(b) == 0 {
 			stale = append(stale, b)
 			m.forget(b)
 			continue
 		}
-		if pick == nil || (b.Ready && !pick.Ready) {
+		if pick == nil || rank(b) > rank(pick) {
 			pick = b
 		}
 	}
@@ -517,15 +530,23 @@ func (m *Manager) Claim() *Backend {
 	}
 	m.mu.Unlock()
 	for _, b := range stale {
-		m.log.Info("spare was paused; forking a fresh one instead", "backend", b.Name)
+		m.log.Info("spare isn't usable; deleting it", "backend", b.Name, "machine", machines[b.Name])
 		go m.retireWith(b, "delete")
 	}
 	defer m.refill()
-	if pick != nil {
-		m.log.Info("claimed spare backend", "backend", pick.Name)
+	if pick == nil {
+		return m.newBackend(false)
+	}
+	if pick.Ready && machines[pick.Name] == "paused" {
+		m.log.Info("claimed spare backend; Archil had paused it, so waking it", "backend", pick.Name)
+		pick.mu.Lock()
+		pick.setAsleepLocked()
+		pick.mu.Unlock()
+		pick.wake("claimed for a new session")
 		return pick
 	}
-	return m.newBackend(false)
+	m.log.Info("claimed spare backend", "backend", pick.Name)
+	return pick
 }
 
 // Release gives back a claimed backend whose session never came to be.
