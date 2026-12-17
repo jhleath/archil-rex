@@ -57,11 +57,10 @@ type Manager struct {
 	statusCache map[string]string
 	statusAt    time.Time
 
-	template              *Backend
-	retiring              map[string]bool
-	recycleTimer          *time.Timer
-	failedAt              time.Time
-	OnTemplateSessionGone func()
+	template     *Backend
+	retiring     map[string]bool
+	recycleTimer *time.Timer
+	failedAt     time.Time
 }
 
 type persisted struct {
@@ -277,13 +276,6 @@ func (m *Manager) RemoveSession(id string) {
 	m.mu.Unlock()
 	if retire {
 		go m.retire(b)
-	}
-	if b.template {
-		// Leaving the template session is the moment to pick up its changes.
-		m.TemplateChanged(0)
-		if m.OnTemplateSessionGone != nil {
-			go m.OnTemplateSessionGone()
-		}
 	}
 }
 

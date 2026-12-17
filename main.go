@@ -66,12 +66,6 @@ func (d *Dispatcher) sessions() []sessionSummary {
 		out = append(out, sessionSummary{SessionID: d.dashboardID, Label: dashboardLabel})
 	}
 	d.dashMu.Unlock()
-	t := d.mgr.Template()
-	d.mgr.mu.Lock()
-	for id, label := range t.Sessions {
-		out = append(out, sessionSummary{SessionID: id, Label: label})
-	}
-	d.mgr.mu.Unlock()
 	return append(out, d.mgr.Sessions()...)
 }
 
@@ -190,7 +184,16 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 		return fmt.Errorf("status socket: %w", err)
 	}
 	_ = os.Chmod(statusSock, 0o600)
-	ssrv := &http.Server{Handler: setup.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	// The status socket is private to this user, so it also offers what the
+	// dashboard needs to open the template.
+	local := http.NewServeMux()
+	local.Handle("/", setup.Handler())
+	local.HandleFunc("POST /api/template/open", d.serveTemplateOpen(setup))
+	local.HandleFunc("POST /api/template/closed", func(w http.ResponseWriter, r *http.Request) {
+		d.mgr.TemplateChanged(0)
+		writeJSON(w, map[string]any{})
+	})
+	ssrv := &http.Server{Handler: local, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = ssrv.Serve(sln) }()
 	go func() {
 		<-ctx.Done()
@@ -220,7 +223,7 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 	if cfg.Dashboard {
 		go d.keepDashboard(ctx, statusSock)
 	}
-	go d.startTemplateSession(ctx, setup)
+	go d.cleanTemplateSessions(ctx)
 	log.Info("rex-dispatch ready", "listen", cfg.Listen, "spares", cfg.Spares, "on_close", cfg.OnClose)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

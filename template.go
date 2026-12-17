@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,7 +44,7 @@ Help them set it up. Typical requests:
 - Set up git identity and GitHub access. Every future sandbox gets a copy of any credential stored here, so recommend a fine-grained GitHub personal access token limited to the repositories they need, and set it up with ` + "`gh auth login --with-token`" + ` rather than a broad token or an SSH key for their whole account. Never print secrets back, and keep them out of shell history.
 - Shell configuration, dotfiles, editor settings.
 
-Keep the template tidy: clean package caches when you're done with a big install, and don't leave large temporary files behind, since every fork carries them. When they're finished, tell them they can close this session: new sessions will include the changes within about a minute.`
+Keep the template tidy: clean package caches when you're done with a big install, and don't leave large temporary files behind, since every fork carries them. When they're finished, tell them to exit Claude and then the shell (Ctrl-D twice) to return to the sandboxes table; new sessions include the changes about a minute after that.`
 )
 
 // helperBinary returns the path of a build of this program for the template
@@ -85,57 +86,43 @@ func (d *Dispatcher) installHelper(ctx context.Context, s *Setup) error {
 	return err
 }
 
-// ensureTemplateSession makes sure the template machine has a session
-// labelled "template" running the template session program, and lists it.
-func (d *Dispatcher) ensureTemplateSession(ctx context.Context, s *Setup) error {
+// serveTemplateOpen wakes the template and makes sure the helper is in it,
+// then tells the dashboard where to ssh.
+func (d *Dispatcher) serveTemplateOpen(s *Setup) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), d.cfg.ConnectTimeout)
+		defer cancel()
+		if err := d.mgr.prov.Wake(ctx, d.mgr.prov.TemplateName()); err != nil {
+			writeJSON(w, map[string]any{"error": err.Error()})
+			return
+		}
+		if err := d.installHelper(ctx, s); err != nil {
+			writeJSON(w, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"ssh":     d.cfg.SSH,
+			"dest":    d.mgr.prov.SSHDestination(d.mgr.prov.TemplateName()),
+			"command": remoteHelper + " template-session; exec bash -l",
+		})
+	}
+}
+
+// cleanTemplateSessions removes Rex sessions left in the template by earlier
+// versions, which every fork would otherwise copy.
+func (d *Dispatcher) cleanTemplateSessions(ctx context.Context) {
 	t := d.mgr.Template()
 	actx, cancel := context.WithTimeout(ctx, d.cfg.ConnectTimeout)
+	defer cancel()
 	sock, err := t.Acquire(actx)
-	cancel()
 	if err != nil {
-		return err
+		d.log.Warn("checking the template for sessions", "err", err)
+		return
 	}
 	defer t.ReleaseRef()
-	if err := d.installHelper(ctx, s); err != nil {
-		return err
+	if err := clearSessions(actx, sock); err != nil {
+		d.log.Warn("clearing sessions from the template", "err", err)
 	}
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	list, err := callRex(cctx, sock, "session.list", nil)
-	if err != nil {
-		return err
-	}
-	var l struct {
-		Sessions []sessionSummary `json:"sessions"`
-	}
-	_ = json.Unmarshal(mustJSON(list), &l)
-	id := ""
-	for _, ss := range l.Sessions {
-		if ss.Label == templateLabel {
-			id = ss.SessionID
-		}
-	}
-	if id == "" {
-		created, err := callRex(cctx, sock, "session.create", map[string]any{
-			"label": templateLabel,
-			"initial_windows": []any{map[string]any{
-				"window_label": "template",
-				"layout": map[string]any{"block": map[string]any{
-					"flavor": "com.superlogical.terminal.shell",
-					"options": map[string]any{
-						"command": []string{"bash", "-lc", remoteHelper + " template-session; exec bash -l"},
-					},
-				}},
-			}},
-		})
-		if err != nil {
-			return err
-		}
-		id = created.str("session_id")
-		d.log.Info("created the template session", "session", id)
-	}
-	d.mgr.AddSession(t, id, templateLabel)
-	return nil
 }
 
 // runTemplateSession is `rex-dispatch template-session`, run inside the
@@ -343,28 +330,4 @@ func answerFirstRunLocal() error {
 		return err
 	}
 	return os.Rename(tmp, claudeConfig)
-}
-
-// startTemplateSession keeps the template session listed: at start, and again
-// whenever it's closed.
-func (d *Dispatcher) startTemplateSession(ctx context.Context, s *Setup) {
-	try := func() {
-		for attempt := 0; attempt < 5; attempt++ {
-			if err := d.ensureTemplateSession(ctx, s); err != nil {
-				d.log.Warn("template session", "err", err)
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(time.Duration(attempt+1) * 10 * time.Second):
-				}
-				continue
-			}
-			return
-		}
-	}
-	d.mgr.OnTemplateSessionGone = func() {
-		time.Sleep(2 * time.Second)
-		try()
-	}
-	try()
 }

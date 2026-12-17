@@ -78,25 +78,24 @@ You need the [Archil CLI](https://archil.com), signed in, and Rex.
 3. **Add the host to Rex.** In Rex, choose **Add Host…** and paste
    `~/.local/state/rex-dispatch/rex.sock`. That's the last step outside Rex.
 
-4. **Open the `template` session.** The first time, it asks you to sign in
-   to Claude: open the link, paste the code. That makes a long-lived token
-   that every sandbox starts with. Then Claude opens, ready to set up the
-   template: tell it what tools to install and which repositories to clone.
+4. **Open the `sandboxes` session and press `t`.** The first time, it asks
+   you to sign in to Claude: open the link, paste the code. That makes a
+   long-lived token that every sandbox starts with. Then Claude opens in the
+   template, ready to set it up: tell it what tools to install and which
+   repositories to clone. Leave Claude and the shell to get back to the table.
 
 Press ⌘N on the host for a session in a fresh sandbox, with Claude running.
 
-## What the host shows
+## The `sandboxes` session
 
-Besides your own sessions, the host always lists two:
+Besides your own sessions, the host lists one more: `sandboxes`, a table of
+every sandbox, whether its machine is running or paused, and what Claude is
+doing in it (working, waiting on you, idle). `rex-dispatch status` prints the
+same table.
 
-- **`sandboxes`**: a read-only table of every sandbox, whether its machine
-  is running or paused, and what Claude is doing in it (working, waiting on
-  you, idle). `rex-dispatch status` prints the same table.
-- **`template`**: a session in the template sandbox itself. Whatever you
-  change there, every new session starts with. About 30 seconds after Claude
-  finishes a change there, or when you close the session, the spare
-  sandboxes are replaced with fresh forks. Each fork starts with no sessions
-  of its own; the copy of the template session is removed.
+Press `t` there to open the template sandbox in that terminal. Whatever you
+change there, every new session starts with. When you leave it, the spare
+sandboxes are replaced with fresh forks, so the next ⌘N has your changes.
 
 Credentials you add to the template are copied into every sandbox. For
 GitHub, prefer a fine-grained token limited to the repositories you need.
@@ -114,7 +113,7 @@ sign you in to Claude.
 | `-idle-timeout` | `10m` | Disconnect from an unused sandbox after this long |
 | `-keep-awake` | `true` | Keep a sandbox awake while a program in it reports it is working |
 | `-session-command` | `claude` | What a new session's first tab runs (a shell is left when it exits) |
-| `-dashboard` | `true` | List the read-only `sandboxes` session |
+| `-dashboard` | `true` | List the `sandboxes` session |
 | `-http` | `127.0.0.1:7298` | Setup page address (empty turns it off) |
 | `-http-token` | | Token the setup page asks for; generated when `-http` isn't a loopback address |
 | `-listen` | `STATE_DIR/rex.sock` | Socket Rex connects to |

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -13,12 +14,15 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
 
 const dashboardLabel = "sandboxes"
@@ -179,20 +183,98 @@ func runStatus(args []string) int {
 		if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
 			return fmt.Sprintf("Unexpected answer from rex-dispatch: %v\n", err)
 		}
-		return st.table()
+		return st.table(*watch)
 	}
 	if !*watch {
 		fmt.Print(render())
 		return 0
 	}
-	// The dashboard is read-only: ignore ^C, hide the cursor, redraw.
+	return watchStatus(client, render)
+}
+
+// watchStatus redraws the table every two seconds. It's read-only, except
+// that t opens the template. It polls the terminal rather than reading it in
+// the background, so that ssh gets the terminal to itself.
+func watchStatus(client *http.Client, render func() string) int {
 	signal.Ignore(os.Interrupt)
-	fmt.Print("\x1b[?25l")
+	fd := int(os.Stdin.Fd())
 	for {
-		fmt.Print("\x1b[H\x1b[2J" + strings.ReplaceAll(render(), "\n", "\r\n"))
-		time.Sleep(2 * time.Second)
+		raw, rawErr := term.MakeRaw(fd)
+		fmt.Print("\x1b[?25l")
+		for {
+			fmt.Print("\x1b[H\x1b[2J" + strings.ReplaceAll(render(), "\n", "\r\n"))
+			if waitForT(fd, 2*time.Second) {
+				break
+			}
+		}
+		if rawErr == nil {
+			_ = term.Restore(fd, raw)
+		}
+		fmt.Print("\x1b[H\x1b[2J\x1b[?25h")
+		openTemplate(client)
 	}
 }
+
+// waitForT waits up to d for input, and reports whether t was typed.
+func waitForT(fd int, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return false
+		}
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, err := unix.Poll(fds, int(left/time.Millisecond)+1)
+		if err != nil || n == 0 {
+			if err != nil && err != unix.EINTR {
+				time.Sleep(left)
+			}
+			continue
+		}
+		buf := make([]byte, 64)
+		m, err := unix.Read(fd, buf)
+		if err != nil || m == 0 {
+			time.Sleep(left) // no terminal: just keep drawing
+			return false
+		}
+		if bytes.ContainsAny(buf[:m], "tT") {
+			return true
+		}
+	}
+}
+
+// openTemplate connects this terminal to the template sandbox until the
+// person leaves it, then asks rex-dispatch to refresh the spares.
+func openTemplate(client *http.Client) {
+	fmt.Print("Waking the template…\n")
+	resp, err := client.Post("http://rex-dispatch/api/template/open", "application/json", nil)
+	var r struct {
+		SSH, Dest, Command, Error string
+	}
+	if err == nil {
+		_ = json.NewDecoder(resp.Body).Decode(&r)
+		resp.Body.Close()
+		if r.Error != "" {
+			err = errors.New(r.Error)
+		}
+	}
+	if err != nil {
+		fmt.Printf("Couldn't open the template: %v\n", err)
+		time.Sleep(5 * time.Second)
+		return
+	}
+	cmd := exec.Command(r.SSH, "-tt", "--", r.Dest, "bash -lc "+shellQuote(r.Command))
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Printf("\r\n%v\r\n", err)
+		time.Sleep(2 * time.Second)
+	}
+	if resp, err := client.Post("http://rex-dispatch/api/template/closed", "application/json", nil); err == nil {
+		resp.Body.Close()
+	}
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 type statusView struct {
 	Template struct {
@@ -209,7 +291,7 @@ type statusView struct {
 	} `json:"options"`
 }
 
-func (st statusView) table() string {
+func (st statusView) table(interactive bool) string {
 	const bold, dim, green, yellow, reset = "\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[33m", "\x1b[0m"
 	var b strings.Builder
 	signed := yellow + "Claude not signed in" + reset
@@ -285,7 +367,9 @@ func (st statusView) table() string {
 		fmt.Fprintf(&b, " %sNo sandboxes yet.%s\n", dim, reset)
 	}
 	fmt.Fprintf(&b, "\n %sRead-only. Press ⌘N on this host for a new session in a fresh sandbox.%s\n", dim, reset)
-	fmt.Fprintf(&b, " %sOpen the \"template\" session to change what new sessions start with.%s\n", dim, reset)
+	if interactive {
+		fmt.Fprintf(&b, " Press %st%s to open the template and change what new sessions start with.\n", bold, reset)
+	}
 	fmt.Fprintf(&b, " %s%d spare kept ready · closed sessions' sandboxes are %sd%s\n", dim, st.Options.Spares, st.Options.OnClose, reset)
 	return b.String()
 }
