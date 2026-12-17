@@ -27,6 +27,12 @@ func (d *Dispatcher) serveBackendAction(w http.ResponseWriter, r *http.Request) 
 		err = d.Restore(ctx, name)
 	case "delete":
 		err = d.Delete(ctx, name)
+	case "fork":
+		var fork string
+		if fork, err = d.Fork(name); err == nil {
+			writeJSON(w, map[string]any{"name": fork})
+			return
+		}
 	case "summarize":
 		var b *Backend
 		if b, err = d.mgr.get(name); err == nil {

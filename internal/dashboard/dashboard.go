@@ -257,6 +257,10 @@ func (t *tui) handle(k string) {
 		} else if sel != nil && k == "enter" {
 			t.say("That session is open in Rex: switch to " + sessionLabel(*sel) + " there.")
 		}
+	case "f":
+		if sel != nil {
+			t.act(sel.Name, "fork", "Forking")
+		}
 	case "s":
 		if sel != nil && !sel.Archived {
 			t.act(sel.Name, "summarize", "Summarizing")
@@ -303,6 +307,7 @@ func (t *tui) act(name, action, doing string) {
 			t.say(map[string]string{
 				"archive":   "Archived " + name + ". It's paused and hidden from Rex; press r to restore it.",
 				"restore":   "Restored " + name + ". It's back in Rex.",
+				"fork":      "Forking " + name + ". The copy appears in Rex in a few seconds, with Claude picking up from the same point.",
 				"delete":    "Deleted " + name + ".",
 				"summarize": "Updated the summary.",
 			}[action])
@@ -328,11 +333,13 @@ func (t *tui) frame(w, h int) string {
 	head := " " + tab("Sandboxes", t.view == "") + " " + tab("Settings", t.view == "settings")
 	if st != nil {
 		nActive, nArchived, nSpare := 0, 0, 0
-		tmpl := ""
+		cost := 0.0
 		for _, b := range st.Backends {
+			if b.Summary != nil && !b.Template {
+				cost += b.Summary.CostUSD
+			}
 			switch {
 			case b.Template:
-				tmpl = b.Machine
 			case b.Spare:
 				nSpare++
 			case b.Archived:
@@ -341,7 +348,10 @@ func (t *tui) frame(w, h int) string {
 				nActive++
 			}
 		}
-		head += fmt.Sprintf(sDim+"  ·  %d open  ·  %d archived  ·  %d spare ready  ·  template %s", nActive, nArchived, nSpare, orDash(tmpl))
+		head += fmt.Sprintf(sDim+"  ·  %d open  ·  %d archived  ·  %d spare ready", nActive, nArchived, nSpare)
+		if cost > 0 {
+			head += fmt.Sprintf("  ·  $%.2f of Claude", cost)
+		}
 		if !st.Claude.LoggedIn {
 			head += "  ·  " + sOff + sYellow + "Claude not signed in (press t)"
 		}
@@ -494,12 +504,12 @@ func (t *tui) frame(w, h int) string {
 	default:
 		keys := []string{"tab settings", "↑↓ select", "/ search"}
 		if sel != nil && sel.Archived {
-			keys = append(keys, "r restore")
+			keys = append(keys, "r reopen")
 		} else if sel != nil {
 			keys = append(keys, "a archive", "s summarize")
 		}
 		if sel != nil {
-			keys = append(keys, "x delete")
+			keys = append(keys, "f fork", "x delete")
 		}
 		keys = append(keys, "t template")
 		foot = sDim + " " + strings.Join(keys, "  ·  ")

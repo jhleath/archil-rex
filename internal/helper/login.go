@@ -15,6 +15,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/jhleath/archil-rex/internal/banner"
+	"github.com/jhleath/archil-rex/internal/progress"
 )
 
 // RunLogin is `rex-dispatch login`, run inside the template from the settings
@@ -50,7 +51,7 @@ func RunLogin(args []string) int {
 // own, so its link and token come out on one line each, and asks the person
 // for the code in plain text.
 func templateLogin() (string, error) {
-	fmt.Print("First, sign in to Claude. This makes a long-lived token for your sandboxes.\n\n")
+	fmt.Print("  First, sign in to Claude. This makes a long-lived token for your sandboxes.\n\n")
 	cmd := exec.Command("claude", "setup-token")
 	cmd.Env = os.Environ()
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 4000, Rows: 50})
@@ -110,30 +111,38 @@ func templateLogin() (string, error) {
 		}
 	}
 
-	link, err := waitFor(func(s string) string { return oauthURLPattern.FindString(s) }, time.Minute)
+	var link string
+	err = progress.Run("Starting Claude's sign-in", func() (err error) {
+		link, err = waitFor(func(s string) string { return oauthURLPattern.FindString(s) }, time.Minute)
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
+	fmt.Println()
 	fmt.Printf("  1. Open this link (⌘-click it) and sign in:\n\n     \x1b[4m%s\x1b[0m\n\n", link)
-	fmt.Print("  2. Paste the code it shows you here (or q to stop): ")
-	code, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil {
-		return "", err
+	// Ask until there's a code: an Enter pressed while waiting for the link
+	// is still in the input, and shouldn't count as an answer.
+	in := bufio.NewReader(os.Stdin)
+	var code string
+	for code == "" {
+		fmt.Print("  2. Paste the code it shows you here (or q to stop): ")
+		line, err := in.ReadString('\n')
+		if err != nil {
+			return "", err
+		}
+		code = strings.TrimSpace(line)
 	}
-	code = strings.TrimSpace(code)
 	if code == "q" || code == "Q" {
 		return "", errStopped
-	}
-	if code == "" {
-		return "", errors.New("no code entered")
 	}
 	// Type the code, pause, then press Enter: Claude would take a burst of
 	// input as a paste and swallow the Enter.
 	_, _ = io.WriteString(f, code)
 	time.Sleep(500 * time.Millisecond)
 	_, _ = io.WriteString(f, "\r")
-	fmt.Print("\n  Checking…\n")
-
+	fmt.Println()
+	check := progress.Start("Checking the code")
 	result, err := waitFor(func(s string) string {
 		plain := strings.Join(strings.Fields(ansiPattern.ReplaceAllString(s, " ")), " ")
 		if i := strings.LastIndex(plain, "OAuth error:"); i >= 0 {
@@ -148,12 +157,14 @@ func templateLogin() (string, error) {
 		}
 		return ""
 	}, 2*time.Minute)
+	if err == nil && strings.HasPrefix(result, "error:") {
+		err = errors.New(strings.TrimPrefix(result, "error:"))
+	}
 	if err != nil {
+		check.Fail(err)
 		return "", err
 	}
-	if strings.HasPrefix(result, "error:") {
-		return "", errors.New(strings.TrimPrefix(result, "error:"))
-	}
+	check.Done()
 	return strings.TrimPrefix(result, "token:"), nil
 }
 

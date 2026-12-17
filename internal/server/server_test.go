@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"os/exec"
+	"regexp"
 	"testing"
 )
 
@@ -91,5 +93,31 @@ func TestSessionEvent(t *testing.T) {
 	raw, _ := json.Marshal(sessionEvent("session_destroyed", map[string]any{"session_id": "session:a"}))
 	if string(raw) != `{"payload":{"payload":{"session_id":"session:a"},"type":"session_destroyed"},"type":"event"}` {
 		t.Errorf("event = %s", raw)
+	}
+}
+
+func TestFriendlyName(t *testing.T) {
+	re := regexp.MustCompile(`^rexd-[a-z]+-[a-z]+-[a-z2-9]{2}$`)
+	seen := map[string]bool{}
+	for i := 0; i < 50; i++ {
+		n := friendlyName("rexd-")
+		if !re.MatchString(n) {
+			t.Fatalf("friendlyName = %q", n)
+		}
+		seen[n] = true
+	}
+	if len(seen) < 45 {
+		t.Errorf("only %d different names in 50", len(seen))
+	}
+}
+
+func TestBootLine(t *testing.T) {
+	out, err := exec.Command("sh", "-c", bootLine("brave-otter", "it's forked from dark-mode")+"echo done").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\n  \x1b[36m✦\x1b[0m \x1b[1mbrave-otter\x1b[0m  \x1b[2m· it's forked from dark-mode\x1b[0m\n\ndone\n"
+	if string(out) != want {
+		t.Errorf("bootLine printed %q, want %q", out, want)
 	}
 }

@@ -20,7 +20,8 @@ type Backend struct {
 	Spare     bool              `json:"spare,omitempty"`
 	Ready     bool              `json:"ready"`
 	CreatedAt time.Time         `json:"created_at"`
-	Sessions  map[string]string `json:"sessions"` // session ID -> label
+	Sessions  map[string]string `json:"sessions"`             // session ID -> label
+	LastLabel string            `json:"last_label,omitempty"` // of its last session, once closed
 
 	// An archived backend's sandbox is paused and its sessions are hidden
 	// from clients until it is restored.

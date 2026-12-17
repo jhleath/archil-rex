@@ -287,6 +287,7 @@ func (c *ClientConn) handleRequest(m msg, raw []byte) {
 	if b == nil {
 		// Nothing of ours. The lobby answers, with the usual "not found"
 		// error if the request names something.
+		c.d.log.Debug("to the lobby", "method", method, "payload", string(truncate(raw, 600)))
 		c.lobby.Send(id, method, raw)
 		return
 	}
@@ -449,14 +450,15 @@ func (c *ClientConn) handleCreate(id, method string, raw []byte, p msg) {
 		c.send(errorResponse(id, "unavailable", errNotReady.Error(), http.StatusServiceUnavailable))
 		return
 	}
+	b := c.d.mgr.Claim()
 	if cmd := c.d.cfg.SessionCommand; cmd != "" {
+		cmd = bootLine(shortName(b.Name, c.d.cfg.NamePrefix), "a fresh sandbox, copied from your template") + cmd
 		if changed, ok := withStartCommand(p, cmd); ok {
 			m, _ := parseMsg(raw)
 			m.setPayload(changed)
 			raw, _ = json.Marshal(m)
 		}
 	}
-	b := c.d.mgr.Claim()
 	label := p.str("label")
 	c.hook(id, func(r msg) bool {
 		if _, failed := r["error"]; failed {
@@ -580,4 +582,11 @@ func withStartCommand(p msg, command string) (msg, bool) {
 	}
 	out["initial_windows"], _ = json.Marshal(windows)
 	return out, true
+}
+
+func truncate(b []byte, n int) []byte {
+	if len(b) > n {
+		return b[:n]
+	}
+	return b
 }

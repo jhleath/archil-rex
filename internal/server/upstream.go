@@ -184,6 +184,9 @@ func (u *Upstream) connect(ctx context.Context) error {
 	_ = ws.SetReadDeadline(time.Now().Add(30 * time.Second))
 	_, raw, err = ws.ReadMessage()
 	_ = ws.SetReadDeadline(time.Time{})
+	if u.backend == nil {
+		raw = u.c.d.asOurs(raw)
+	}
 	if err != nil {
 		ws.Close()
 		if u.backend != nil {
@@ -293,6 +296,9 @@ func (u *Upstream) readLoop() {
 		}
 		if u.remoteID != nil {
 			raw = bytes.ReplaceAll(raw, u.remoteID, u.c.lobbyID)
+		}
+		if u.backend == nil {
+			raw = u.c.d.asOurs(raw)
 		}
 		if u.backend != nil {
 			u.c.d.mgr.Learn(u.backend, raw)

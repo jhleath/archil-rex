@@ -139,6 +139,13 @@ func Run(cfg *Config, prov *archil.Client, log *slog.Logger) error {
 		_ = srv.Shutdown(sctx)
 	}()
 	// The status socket, for the dashboard.
+	mgr.onClosed = func(b *Backend) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		if err := d.Archive(ctx, b.Name); err != nil {
+			d.log.Warn("archiving a closed session", "backend", b.Name, "err", err)
+		}
+	}
 	d.claude = newClaude(d)
 	statusSock := filepath.Join(cfg.StateDir, "http.sock")
 	_ = os.Remove(statusSock)
@@ -157,6 +164,8 @@ func Run(cfg *Config, prov *archil.Client, log *slog.Logger) error {
 		go d.keepDashboard(ctx, statusSock)
 	}
 	go d.onboard(ctx)
+	unregister := register(cfg.Listen, lobbyRuntimeDir(cfg), lobbySock, log)
+	defer unregister()
 	log.Info("rex-dispatch ready", "listen", cfg.Listen, "spares", cfg.Spares, "on_close", cfg.OnClose)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -166,13 +175,20 @@ func Run(cfg *Config, prov *archil.Client, log *slog.Logger) error {
 
 // startLobby runs a private Rex server that answers for the dispatcher as a
 // whole: its version, status, keymap and so on. It holds no sessions.
+func lobbyRuntimeDir(cfg *Config) string { return filepath.Join(cfg.StateDir, "lobby", "run") }
+
 func startLobby(ctx context.Context, cfg *Config, log *slog.Logger) (string, *exec.Cmd, error) {
 	dir := filepath.Join(cfg.StateDir, "lobby")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", nil, err
 	}
-	sock := filepath.Join(dir, "rex.sock")
-	_ = os.Remove(sock)
+	// A new name each time: the Rex app remembers the socket it last used on
+	// a host, and must never find the lobby there again (see registry.go).
+	old, _ := filepath.Glob(filepath.Join(dir, "*.sock"))
+	for _, f := range old {
+		_ = os.Remove(f)
+	}
+	sock := filepath.Join(dir, fmt.Sprintf("lobby-%d.sock", time.Now().UnixNano()%1e6))
 	conf := filepath.Join(dir, "init.lua")
 	if _, err := os.Stat(conf); errors.Is(err, os.ErrNotExist) {
 		_ = os.WriteFile(conf, []byte("-- Configuration for rex-dispatch's lobby server.\n"), 0o600)
@@ -184,14 +200,18 @@ func startLobby(ctx context.Context, cfg *Config, log *slog.Logger) (string, *ex
 		"--no-fs",
 		"--config", conf,
 	)
-	// Don't let the lobby think it runs inside another Rex server.
-	env := []string{}
+	// Don't let the lobby think it runs inside another Rex server, and keep
+	// it out of the machine's registry of Rex servers (see registry.go).
+	env := []string{"REX_RUNTIME_DIR=" + lobbyRuntimeDir(cfg)}
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "REX_") {
 			env = append(env, kv)
 		}
 	}
 	cmd.Env = env
+	if err := os.MkdirAll(lobbyRuntimeDir(cfg), 0o700); err != nil {
+		return "", nil, err
+	}
 	logf, err := os.OpenFile(filepath.Join(dir, "lobby.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return "", nil, err

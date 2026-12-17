@@ -27,7 +27,7 @@ const (
 	TemplateOpenPath   = "/api/template/open"            // ?for=login or template; returns TemplateOpen
 	TemplateClosedPath = "/api/template/closed"          // when the person leaves the template
 	TemplateRetryPath  = "/api/template/retry"           // build the template again
-	BackendPath        = "/api/backends/{name}/{action}" // archive, restore, delete, summarize
+	BackendPath        = "/api/backends/{name}/{action}" // archive, restore, fork, delete, summarize
 )
 
 // BackendActionPath is BackendPath for one backend and action.
@@ -87,6 +87,7 @@ type Backend struct {
 	Summary    *Summary   `json:"summary,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 	Sessions   []Session  `json:"sessions"`
+	LastLabel  string     `json:"last_label,omitempty"` // its session's label, once closed
 }
 
 // Session is a Rex session.

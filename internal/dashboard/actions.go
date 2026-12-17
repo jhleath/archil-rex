@@ -9,6 +9,7 @@ import (
 
 	"github.com/jhleath/archil-rex/internal/api"
 	"github.com/jhleath/archil-rex/internal/banner"
+	"github.com/jhleath/archil-rex/internal/progress"
 )
 
 // These run in the dashboard's terminal in place of the dashboard, and return
@@ -25,8 +26,10 @@ func archilLogin(client *api.Client, archil []string) {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	err := cmd.Run()
 	if err == nil {
-		fmt.Print("\n  Setting up ssh to your sandboxes…\n")
-		err = client.Post(api.ArchilSignedInPath, nil, nil)
+		fmt.Println()
+		err = progress.Run("Letting rex-dispatch reach your sandboxes", func() error {
+			return client.Post(api.ArchilSignedInPath, nil, nil)
+		})
 	}
 	if err != nil {
 		fmt.Printf("\n  \x1b[31m%v\x1b[0m\n  Going back in a moment.\n", err)
@@ -40,11 +43,12 @@ func archilLogin(client *api.Client, archil []string) {
 // openTemplate connects this terminal to the template sandbox until the
 // person leaves it, then asks rex-dispatch to refresh the spares.
 func openTemplate(client *api.Client, what string) {
-	fmt.Print("Waking the template…\n")
+	fmt.Print(banner.Text())
 	var r api.TemplateOpen
-	err := client.Post(api.TemplateOpenPath+"?for="+what, nil, &r)
+	err := progress.Run("Waking the template", func() error {
+		return client.Post(api.TemplateOpenPath+"?for="+what, nil, &r)
+	})
 	if err != nil {
-		fmt.Printf("Couldn't open the template: %v\n", err)
 		time.Sleep(5 * time.Second)
 		return
 	}

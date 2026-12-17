@@ -74,7 +74,8 @@ it cost, and how many lines it changed.
 | `↑` `↓` | Select a session |
 | `/` | Search, summaries included |
 | `a` | Archive: pause the session and hide it from Rex, for later |
-| `r` | Bring an archived session back |
+| `r` | Reopen an archived session, with Claude picking up where it left off |
+| `f` | Fork a session: a copy of its sandbox, conversation and all, as a new session |
 | `x` | Delete a session and its sandbox |
 | `t` | Open the template |
 
@@ -111,8 +112,9 @@ changes.
   commands it starts. rex-dispatch can tell because Claude Code reports its
   status to Rex with the
   [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status).
-- **When you're done, exit Claude.** That closes the session and deletes its
-  sandbox. To keep a session for later, archive it.
+- **When you're done, exit Claude.** That closes the session and archives its
+  sandbox: it's paused, and listed in the dashboard to reopen. Press `x` to
+  delete it for good.
 - **The dispatcher sleeps too.** The `rex-dispatch` sandbox pauses 30 minutes
   after Rex disconnects. It wakes in a few seconds the next time Rex
   connects. To change the wait, set `REX_DISPATCH_IDLE_SECONDS` when you
@@ -174,7 +176,7 @@ and one for terminal bytes. rex-dispatch speaks both:
 | --- | --- | --- |
 | `-template` | `rex-dispatch-template` | Sandbox new sessions are forked from |
 | `-spares` | `1` | Spare sandboxes to keep ready (also in Settings) |
-| `-on-close` | `delete` | What happens to a closed session's sandbox: `delete`, `pause`, or `keep` |
+| `-on-close` | `archive` | What happens to a closed session's sandbox: `archive` (pause it and list it to reopen), `delete`, `pause`, or `keep` |
 | `-idle-pause` | `5m` | Pause a sandbox after this long without input, unless something in it is working (`0`: never) |
 | `-idle-timeout` | `10m` | Disconnect from a sandbox nobody is using after this long |
 | `-keep-awake` | `true` | Keep a sandbox awake while a program in it reports that it's working |

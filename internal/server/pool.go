@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,6 +50,10 @@ type Manager struct {
 	order    []string // backend names in creation order
 	index    sync.Map // session/window/block ID -> backend name
 	kick     chan struct{}
+
+	// onClosed archives a backend whose last session closed, when OnClose
+	// is "archive".
+	onClosed func(*Backend)
 
 	// templateOpen is set while someone is in the template, which must not
 	// be paused under them.
@@ -275,15 +280,24 @@ func (m *Manager) RemoveSession(id string) {
 		m.mu.Unlock()
 		return
 	}
+	label := b.Sessions[id]
 	delete(b.Sessions, id)
-	retire := len(b.Sessions) == 0 && !b.Spare && !b.template
+	empty := len(b.Sessions) == 0 && !b.Spare && !b.template
+	if empty && label != "" {
+		b.LastLabel = label
+	}
+	archive := empty && m.cfg.OnClose == "archive" && m.onClosed != nil
+	retire := empty && !archive
 	if retire {
 		m.forget(b)
 		m.retiring[b.Name] = true
 	}
 	m.save()
 	m.mu.Unlock()
-	if retire {
+	switch {
+	case archive:
+		go m.onClosed(b)
+	case retire:
 		go m.retire(b)
 	}
 }
@@ -330,21 +344,43 @@ func (m *Manager) retireWith(b *Backend, policy string) {
 	m.mu.Unlock()
 }
 
-func randomName(prefix string) string {
-	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-	buf := make([]byte, 6)
-	_, _ = rand.Read(buf)
-	for i := range buf {
-		buf[i] = alphabet[int(buf[i])%len(alphabet)]
+// friendlyName names a new sandbox, like rexd-brave-otter-k2.
+func friendlyName(prefix string) string {
+	pick := func(words []string) string {
+		n, _ := rand.Int(rand.Reader, big.NewInt(int64(len(words))))
+		return words[n.Int64()]
 	}
-	return prefix + string(buf)
+	const alphabet = "abcdefghijkmnpqrstuvwxyz23456789"
+	tag := make([]byte, 2)
+	for i := range tag {
+		tag[i] = pick(strings.Split(alphabet, ""))[0]
+	}
+	return prefix + pick(adjectives) + "-" + pick(animals) + "-" + string(tag)
 }
+
+var adjectives = strings.Fields(`amber brave bright brisk calm clever cosmic crisp curious daring
+	dapper eager fancy fearless gentle golden happy hearty jolly keen lively lucky
+	mellow merry mighty nimble noble plucky polished proud quick quiet rapid
+	rosy rustic shiny silver sleek smooth snappy spry steady stellar sunny swift
+	tidy trusty vivid warm wild witty zesty`)
+
+var animals = strings.Fields(`otter falcon panda lynx heron badger koala marmot puffin gecko
+	ibex lemur narwhal ocelot quokka raven seal tapir walrus wombat yak zebra
+	beaver bison crane dingo egret ferret gibbon hare jaguar kiwi llama moose
+	newt orca pelican robin salmon tortoise urchin vole weasel wren`)
 
 // newBackend starts provisioning a backend. It returns at once; wait on
 // b.provisioned for the result.
 func (m *Manager) newBackend(spare bool) *Backend {
+	b := m.register(spare)
+	go m.provision(b, "", nil)
+	return b
+}
+
+// register adds a backend that is about to be provisioned.
+func (m *Manager) register(spare bool) *Backend {
 	b := &Backend{
-		Name:        randomName(m.cfg.NamePrefix),
+		Name:        friendlyName(m.cfg.NamePrefix),
 		Spare:       spare,
 		CreatedAt:   time.Now().UTC(),
 		provisioned: make(chan struct{}),
@@ -353,63 +389,75 @@ func (m *Manager) newBackend(spare bool) *Backend {
 	m.adopt(b)
 	m.save()
 	m.mu.Unlock()
-	go func() {
-		start := time.Now()
-		ctx, cancel := context.WithTimeout(context.Background(), m.cfg.ProvisionTimeout)
-		defer cancel()
-		m.log.Info("provisioning backend", "backend", b.Name, "spare", spare)
+	return b
+}
+
+// provision makes b's sandbox, as a copy of the template or, when from is
+// set, of that backend's sandbox, and readies it. Then it runs then, if set,
+// with the socket of the sandbox's Rex server.
+func (m *Manager) provision(b *Backend, from string, then func(ctx context.Context, sock string) error) {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), m.cfg.ProvisionTimeout)
+	defer cancel()
+	m.log.Info("provisioning backend", "backend", b.Name, "spare", b.Spare, "from", from)
+	var err error
+	if from == "" {
 		// Forking a running template would pause it anyway, more slowly.
 		if !m.templateOpen.Load() {
 			if err := m.prov.Pause(ctx, m.prov.Template); err != nil {
 				m.log.Warn("pausing the template", "err", err)
 			}
 		}
-		err := m.prov.Fork(ctx, b.Name)
-		forked := time.Now()
-		var sock string
-		if err == nil {
-			// Bring up the forward now, so a spare is ready to use at once.
-			sock, err = b.connect(ctx)
-		}
-		if err == nil {
-			// A fork carries whatever sessions the template had open, such as
-			// any left by earlier versions of rex-dispatch. Start clean.
-			err = clearSessions(ctx, sock)
-		}
-		if err == nil {
-			// Nor should it carry Claude's conversations from the template.
-			err = m.sshRun(ctx, b.Name, "rm -f /root/.claude/projects/*/*.jsonl")
-		}
+		err = m.prov.Fork(ctx, b.Name)
+	} else {
+		err = m.prov.ForkFrom(ctx, from, b.Name)
+	}
+	forked := time.Now()
+	var sock string
+	if err == nil {
+		// Bring up the forward now, so a spare is ready to use at once.
+		sock, err = b.connect(ctx)
+	}
+	if err == nil {
+		// A copy carries the sessions that were open in the original. Start
+		// clean; a copy of a session gets a new session of its own.
+		err = clearSessions(ctx, sock)
+	}
+	if err == nil && from == "" {
+		// Nor should it carry Claude's conversations from the template.
+		err = m.sshRun(ctx, b.Name, "rm -f /root/.claude/projects/*/*.jsonl")
+	}
+	if err == nil && then != nil {
+		err = then(ctx, sock)
+	}
+	m.mu.Lock()
+	if err != nil {
+		b.provErr = err
+		m.forget(b)
+	} else {
+		b.Ready = true
+	}
+	m.save()
+	m.mu.Unlock()
+	close(b.provisioned)
+	if err != nil {
+		m.log.Error("provisioning backend failed", "backend", b.Name, "err", err)
 		m.mu.Lock()
-		if err != nil {
-			b.provErr = err
-			m.forget(b)
-		} else {
-			b.Ready = true
-		}
-		m.save()
+		m.failedAt = time.Now()
+		m.failures++
 		m.mu.Unlock()
-		close(b.provisioned)
-		if err != nil {
-			m.log.Error("provisioning backend failed", "backend", b.Name, "err", err)
-			m.mu.Lock()
-			m.failedAt = time.Now()
-			m.failures++
-			m.mu.Unlock()
-			dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			_ = m.prov.Delete(dctx, b.Name)
-			dcancel()
-		} else {
-			m.log.Info("backend ready", "backend", b.Name, "took", time.Since(start).Round(time.Millisecond),
-				"fork", forked.Sub(start).Round(time.Millisecond))
-			m.mu.Lock()
-			m.failures = 0
-			m.mu.Unlock()
-			b.startIdle()
-		}
-		m.refill()
-	}()
-	return b
+		dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		_ = m.prov.Delete(dctx, b.Name)
+		dcancel()
+	} else {
+		m.log.Info("backend ready", "backend", b.Name, "took", time.Since(start).Round(time.Millisecond),
+			"fork", forked.Sub(start).Round(time.Millisecond))
+		m.mu.Lock()
+		m.failures = 0
+		m.mu.Unlock()
+		b.startIdle()
+	}
+	m.refill()
 }
 
 // Claim takes a backend for a new session: a spare when one exists,
@@ -542,7 +590,7 @@ func (m *Manager) Snapshot() []api.Backend {
 		b := m.backends[name]
 		bs = append(bs, b)
 		info := api.Backend{Name: b.Name, Spare: b.Spare, Ready: b.Ready, CreatedAt: b.CreatedAt, Sessions: []api.Session{},
-			Archived: b.Archived, ArchivedAt: b.ArchivedAt, Summary: b.Summary}
+			Archived: b.Archived, ArchivedAt: b.ArchivedAt, Summary: b.Summary, LastLabel: b.LastLabel}
 		for id, label := range b.Sessions {
 			info.Sessions = append(info.Sessions, api.Session{SessionID: id, Label: label})
 		}

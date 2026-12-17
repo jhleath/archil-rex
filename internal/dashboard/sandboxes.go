@@ -57,6 +57,9 @@ func searchText(b api.Backend) string {
 
 func sessionLabel(b api.Backend) string {
 	if len(b.Sessions) == 0 {
+		if b.LastLabel != "" {
+			return b.LastLabel
+		}
 		return "—"
 	}
 	s := b.Sessions[0]

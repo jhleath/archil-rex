@@ -3,6 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jhleath/archil-rex/internal/api"
@@ -71,10 +74,25 @@ func (d *Dispatcher) Restore(ctx context.Context, name string) error {
 	if !b.Archived {
 		return nil
 	}
-	if _, err := b.Acquire(ctx); err != nil {
+	sock, err := b.Acquire(ctx)
+	if err != nil {
 		return err
 	}
-	b.ReleaseRef()
+	defer b.ReleaseRef()
+	d.mgr.mu.Lock()
+	closed := len(b.Sessions) == 0
+	label := b.LastLabel
+	d.mgr.mu.Unlock()
+	if closed {
+		// Its session was closed, as when Claude exits: start a new one that
+		// picks the conversation up again.
+		if label == "" {
+			label = shortName(b.Name, d.cfg.NamePrefix)
+		}
+		if err := d.openSession(ctx, b, sock, label, d.resumeCommand(b.Name, "picking up where you left off")); err != nil {
+			return fmt.Errorf("reopening: %w", err)
+		}
+	}
 	d.mgr.mu.Lock()
 	b.Archived, b.ArchivedAt = false, nil
 	sessions := make([]api.Session, 0, len(b.Sessions))
@@ -163,3 +181,91 @@ func (d *Dispatcher) dropUpstreams(name string) {
 		}
 	}
 }
+
+// Fork copies a session's sandbox, conversation and all, and opens the copy
+// as a new session, so two Claudes can go on from the same point. It returns
+// once the copy has started; the session appears when it's ready.
+func (d *Dispatcher) Fork(name string) (string, error) {
+	src, err := d.mgr.get(name)
+	if err != nil {
+		return "", err
+	}
+	d.mgr.mu.Lock()
+	label := src.LastLabel
+	for _, l := range src.Sessions {
+		label = l
+	}
+	var summary *api.Summary
+	if src.Summary != nil {
+		cp := *src.Summary
+		summary = &cp
+	}
+	d.mgr.mu.Unlock()
+	if src.template || src.Spare || (label == "" && summary == nil) {
+		return "", errors.New("only sessions can be forked")
+	}
+	if label == "" {
+		label = shortName(name, d.cfg.NamePrefix)
+	}
+	b := d.mgr.register(false)
+	d.mgr.mu.Lock()
+	b.Summary = summary
+	d.mgr.mu.Unlock()
+	d.log.Info("forking", "from", name, "to", b.Name)
+	from := "forked from " + label
+	go d.mgr.provision(b, name, func(ctx context.Context, sock string) error {
+		return d.openSession(ctx, b, sock, label+"-fork", d.resumeCommand(b.Name, from))
+	})
+	return b.Name, nil
+}
+
+// openSession starts a session in b's sandbox that runs command, and shows it
+// to clients.
+func (d *Dispatcher) openSession(ctx context.Context, b *Backend, sock, label, command string) error {
+	created, err := callRex(ctx, sock, "session.create", map[string]any{
+		"label": label,
+		"initial_windows": []any{map[string]any{
+			"layout": map[string]any{"block": map[string]any{
+				"flavor": "com.superlogical.terminal.shell",
+				"options": map[string]any{
+					"command": []string{"bash", "-lc", command},
+					"exit":    map[string]any{"on_completion": true},
+				},
+			}},
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	id := created.str("session_id")
+	if id == "" {
+		return errors.New("Rex didn't say which session it made")
+	}
+	d.mgr.AddSession(b, id, label)
+	d.broadcast(sessionEvent("session_created", map[string]any{"session": api.Session{SessionID: id, Label: label}}))
+	return nil
+}
+
+// resumeCommand runs the session command, continuing Claude's last
+// conversation if there is one, after a line saying what this is.
+func (d *Dispatcher) resumeCommand(name, what string) string {
+	cmd := d.cfg.SessionCommand
+	if cmd == "claude" {
+		cmd = "if ls /root/.claude/projects/*/*.jsonl >/dev/null 2>&1; then claude --continue; else claude; fi"
+	}
+	return bootLine(shortName(name, d.cfg.NamePrefix), what) + cmd
+}
+
+// bootLine is a shell command printing the first line of a session: which
+// sandbox it is, and what it's for.
+func bootLine(name, what string) string {
+	return fmt.Sprintf(`printf '\n  \033[36m✦\033[0m \033[1m%%s\033[0m  \033[2m· %%s\033[0m\n\n' %s %s; `,
+		shellQuote(name), shellQuote(what))
+}
+
+// shortName is a sandbox's name without the prefix all of them share.
+func shortName(name, prefix string) string {
+	return strings.TrimPrefix(name, prefix)
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

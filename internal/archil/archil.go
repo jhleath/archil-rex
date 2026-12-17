@@ -44,10 +44,16 @@ func (a *Client) Run(ctx context.Context, args ...string) ([]byte, error) {
 // Fork copies the template. The template can be running or paused, but not
 // in between (pausing, resuming, or mid-fork), so wait that out.
 func (a *Client) Fork(ctx context.Context, name string) error {
+	return a.ForkFrom(ctx, a.Template, name)
+}
+
+// ForkFrom copies the sandbox src as a new sandbox. Archil pauses a running
+// src while it copies it, and waits for one that's pausing.
+func (a *Client) ForkFrom(ctx context.Context, src, name string) error {
 	a.forkMu.Lock()
 	defer a.forkMu.Unlock()
 	for {
-		_, err := a.Run(ctx, "sandbox", "fork", a.Template, name, "-o", "json")
+		_, err := a.Run(ctx, "sandbox", "fork", src, name, "-o", "json")
 		if err == nil || !strings.Contains(err.Error(), "while it is") {
 			return err
 		}
