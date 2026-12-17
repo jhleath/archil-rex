@@ -6,7 +6,7 @@ FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 RUN apt-get update -qq \
- && apt-get install -y -qq curl ca-certificates git openssh-server sudo python3 >/dev/null \
+ && apt-get install -y -qq --no-install-recommends curl ca-certificates git openssh-server sudo python3 >/dev/null \
  && rm -rf /var/lib/apt/lists/*
 
 RUN curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --tarball --channel preview \

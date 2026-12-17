@@ -448,9 +448,15 @@ func (m *Manager) provision(b *Backend, from string, then func(ctx context.Conte
 		// clean; a copy of a session gets a new session of its own.
 		err = clearSessions(ctx, sock)
 	}
-	if err == nil && from == "" {
-		// Nor should it carry Claude's conversations from the template.
-		err = m.sshRun(ctx, b.Name, "rm -f /root/.claude/projects/*/*.jsonl")
+	if err == nil {
+		// A template that has lost its DNS settings passes that on: fix
+		// the copy. And it shouldn't carry Claude's conversations from the
+		// template.
+		cmd := dnsRepair
+		if from == "" {
+			cmd += "\nrm -f /root/.claude/projects/*/*.jsonl"
+		}
+		err = m.sshRun(ctx, b.Name, cmd)
 	}
 	if err == nil && then != nil {
 		err = then(ctx, sock)

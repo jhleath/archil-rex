@@ -20,7 +20,7 @@ export DEBIAN_FRONTEND=noninteractive
 if ! command -v rex >/dev/null || [ ! -x /root/.local/bin/claude ]; then
   echo "::step Installing packages"
   apt-get update -qq
-  apt-get install -y -qq curl ca-certificates git openssh-server sudo python3 >/dev/null
+  apt-get install -y -qq --no-install-recommends curl ca-certificates git openssh-server sudo python3 >/dev/null
   echo "::step Installing Rex"
   curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --tarball --channel preview
   echo "::step Installing Claude Code"
@@ -29,12 +29,22 @@ if ! command -v rex >/dev/null || [ ! -x /root/.local/bin/claude ]; then
     grep -q "local/bin" "$f" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$f"
   done
 fi
+` + dnsRepair + `
 echo "::step Starting Rex"
 archil-sandbox services create rex --dir /root \
   --env HOME=/root --env USER=root --env SHELL=/bin/bash --env LANG=C.UTF-8 \
   --env PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   -- /usr/local/bin/rex server run >/dev/null
 `
+
+// dnsRepair puts back a plain /etc/resolv.conf when something installed in
+// the sandbox (systemd-resolved, usually, pulled in by another package) has
+// replaced it with a link to a file that only exists while systemd runs.
+// Archil sandboxes don't run systemd, so without this nothing resolves.
+const dnsRepair = `if [ -L /etc/resolv.conf ] && [ ! -e /etc/resolv.conf ]; then
+  rm -f /etc/resolv.conf
+  printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' > /etc/resolv.conf
+fi`
 
 type onboarding struct {
 	mu       sync.Mutex
