@@ -2,12 +2,9 @@
 
 **Press ⌘N. Get a fresh cloud computer with Claude Code already running in it.**
 
-```
-  ┏━┓ ┏━╸ ╻ ╻     ╺┳┓ ╻ ┏━┓ ┏━┓ ┏━┓ ╺┳╸ ┏━╸ ╻ ╻
-  ┣┳┛ ┣╸  ┏╋┛ ╺━╸  ┃┃ ┃ ┗━┓ ┣━┛ ┣━┫  ┃  ┃   ┣━┫
-  ╹┗╸ ┗━╸ ╹ ╹     ╺┻┛ ╹ ┗━┛ ╹   ╹ ╹  ╹  ┗━╸ ╹ ╹
-  every Rex session in a sandbox of its own
-```
+<p align="center">
+  <img src="docs/images/sandboxes.png" width="820" alt="The rex-dispatch dashboard: five sessions, each in its own sandbox, showing what Claude is doing in each and a summary of the selected one">
+</p>
 
 `archil-rex` turns [Rex](https://www.superlogical.com/rex) into a launcher for
 cloud sandboxes. Every new session gets its own [Archil](https://archil.com)
@@ -52,6 +49,10 @@ ssh://rex-dispatch.archil
 **4. Open the `rex-dispatch` session on that host.** It walks you through the
 rest:
 
+<p align="center">
+  <img src="docs/images/setup.png" width="700" alt="First-run setup: sign in to Archil, build the template, sign in to Claude">
+</p>
+
 - ✅ Approve a link to let it make sandboxes for you.
 - ✅ Wait a couple of minutes while it builds your template.
 - ✅ Sign in to Claude.
@@ -79,6 +80,10 @@ it cost, and how many lines it changed.
 
 **Settings** is where you sign in to Claude again, and choose how many spare
 sandboxes to keep warm so ⌘N is instant.
+
+<p align="center">
+  <img src="docs/images/settings.png" width="700" alt="The Settings view">
+</p>
 
 ### Make the template yours
 
@@ -199,7 +204,8 @@ and one for terminal bytes. rex-dispatch speaks both:
 | `install.sh`, `scripts/server-install.sh` | The installer |
 
 `make` builds it, `make test` tests it, and `make dist` builds the release
-binaries.
+binaries. `scripts/screenshots/make.sh` regenerates the screenshots in this
+README.
 
 </details>
 
