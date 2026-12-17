@@ -36,6 +36,7 @@ type Backend struct {
 	fwdDone   chan struct{}
 	refs      int
 	idleTimer *time.Timer
+	watchStop chan struct{}
 }
 
 // Manager owns the set of backends, persists it, and keeps a pool of spares.
@@ -195,6 +196,11 @@ func (m *Manager) AddSession(b *Backend, id, label string) {
 	b.Spare = false
 	m.index.Store(id, b.Name)
 	m.save()
+	go func() {
+		b.mu.Lock()
+		b.startWatchLocked()
+		b.mu.Unlock()
+	}()
 }
 
 func (m *Manager) SetLabel(id, label string) {
@@ -545,6 +551,7 @@ func (b *Backend) connect(ctx context.Context) (string, error) {
 			lastErr = probeRex(pctx, sock)
 			cancel()
 			if lastErr == nil {
+				b.startWatchLocked()
 				return sock, nil
 			}
 		}
@@ -554,6 +561,21 @@ func (b *Backend) connect(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("rex server on %s did not answer: %v", b.Name, lastErr)
 }
 
+// startWatchLocked (re)starts the watcher on the current forward, so that it
+// sees every session the backend holds. Callers hold b.mu.
+func (b *Backend) startWatchLocked() {
+	if b.watchStop != nil {
+		close(b.watchStop)
+		b.watchStop = nil
+	}
+	if !b.m.cfg.KeepAwake || !b.forwardAlive() {
+		return
+	}
+	stop := make(chan struct{})
+	b.watchStop = stop
+	go b.watch(b.sock, stop)
+}
+
 func (b *Backend) stopForward() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -561,6 +583,10 @@ func (b *Backend) stopForward() {
 }
 
 func (b *Backend) killForwardLocked() {
+	if b.watchStop != nil {
+		close(b.watchStop)
+		b.watchStop = nil
+	}
 	if b.fwd != nil && b.fwd.Process != nil {
 		_ = b.fwd.Process.Kill()
 		<-b.fwdDone
@@ -568,5 +594,86 @@ func (b *Backend) killForwardLocked() {
 	b.fwd = nil
 	if b.sock != "" {
 		_ = os.Remove(b.sock)
+	}
+}
+
+type backendInfo struct {
+	Name      string           `json:"name"`
+	Spare     bool             `json:"spare"`
+	Ready     bool             `json:"ready"`
+	Connected bool             `json:"connected"`
+	CreatedAt time.Time        `json:"created_at"`
+	Sessions  []sessionSummary `json:"sessions"`
+}
+
+// Snapshot describes every backend, for the setup page.
+func (m *Manager) Snapshot() []backendInfo {
+	m.mu.Lock()
+	bs := make([]*Backend, 0, len(m.order))
+	out := make([]backendInfo, 0, len(m.order))
+	for _, name := range m.order {
+		b := m.backends[name]
+		bs = append(bs, b)
+		info := backendInfo{Name: b.Name, Spare: b.Spare, Ready: b.Ready, CreatedAt: b.CreatedAt, Sessions: []sessionSummary{}}
+		for id, label := range b.Sessions {
+			info.Sessions = append(info.Sessions, sessionSummary{SessionID: id, Label: label})
+		}
+		out = append(out, info)
+	}
+	m.mu.Unlock()
+	for i, b := range bs {
+		b.mu.Lock()
+		out[i].Connected = b.forwardAlive()
+		b.mu.Unlock()
+	}
+	return out
+}
+
+// RecycleSpares retires every spare, so that the pool refills with fresh
+// forks of the template. Call it after changing the template.
+func (m *Manager) RecycleSpares() {
+	m.mu.Lock()
+	var spares []*Backend
+	for _, name := range append([]string(nil), m.order...) {
+		if b := m.backends[name]; b.Spare {
+			spares = append(spares, b)
+			m.forget(b)
+		}
+	}
+	m.save()
+	m.mu.Unlock()
+	for _, b := range spares {
+		go func(b *Backend) {
+			<-b.provisioned
+			m.retire(b)
+		}(b)
+	}
+	m.refill()
+}
+
+// PushToBackends runs f against every backend that holds sessions, so that a
+// change to the template reaches machines forked before it. Backends that
+// can't be reached are skipped.
+func (m *Manager) PushToBackends(f func(ctx context.Context, dest string) error) {
+	m.mu.Lock()
+	var names []string
+	for _, name := range m.order {
+		if b := m.backends[name]; !b.Spare && b.Ready {
+			names = append(names, name)
+		}
+	}
+	m.mu.Unlock()
+	for _, name := range names {
+		go func(name string) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			err := m.prov.Wake(ctx, name)
+			if err == nil {
+				err = f(ctx, m.prov.SSHDestination(name))
+			}
+			if err != nil {
+				m.log.Warn("updating backend", "backend", name, "err", err)
+			}
+		}(name)
 	}
 }

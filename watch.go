@@ -1,0 +1,203 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// Programs such as Claude Code tell Rex what they are doing with the Program
+// Status Protocol: working, blocked (waiting on the person), idle, done. A
+// watcher keeps a backend awake while any program in it is working, even with
+// no client connected, so that a long task isn't frozen when the person walks
+// away. Once nothing is working, the backend is let go as usual and the
+// machine pauses on its own.
+
+// watch runs while the backend's ssh forward is up, until stop is closed.
+func (b *Backend) watch(sock string, stop chan struct{}) {
+	log := b.m.log.With("backend", b.Name)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ws, err := dialRex(ctx, sock, controlPath, controlSubprotocol)
+	if err != nil {
+		log.Warn("watcher: connecting", "err", err)
+		return
+	}
+	defer ws.Close()
+	go func() {
+		select {
+		case <-stop:
+			ws.Close()
+		case <-ctx.Done():
+		}
+	}()
+
+	holding := false
+	defer func() {
+		if holding {
+			b.ReleaseRef()
+		}
+	}()
+
+	var next int
+	send := func(method string, payload any) string {
+		next++
+		id := fmt.Sprintf("watch-%d", next)
+		m := msg{}
+		m.setStr("type", "request")
+		m.setStr("id", id)
+		m.setStr("method", method)
+		if payload != nil {
+			m.setPayload(payload)
+		}
+		raw, _ := json.Marshal(m)
+		_ = ws.WriteMessage(websocket.TextMessage, raw)
+		return id
+	}
+
+	hello := `{"type":"hello","client":{"kind":"cli","platform":"linux","name":"rex-dispatch-watch","version":"0"},"api_revision":24}`
+	if err := ws.WriteMessage(websocket.TextMessage, []byte(hello)); err != nil {
+		return
+	}
+	_ = ws.SetReadDeadline(time.Now().Add(30 * time.Second))
+	if _, _, err := ws.ReadMessage(); err != nil {
+		return
+	}
+	_ = ws.SetReadDeadline(time.Time{})
+
+	b.m.mu.Lock()
+	sessions := make([]string, 0, len(b.Sessions))
+	for sid := range b.Sessions {
+		sessions = append(sessions, sid)
+	}
+	b.m.mu.Unlock()
+
+	send("session.bootstrap", map[string]any{"attach_session_ids": []string{}, "event_scope": "session"})
+	attaches := map[string]string{} // request id -> session id
+	for _, sid := range sessions {
+		attaches[send("session.attach", map[string]any{"session_id": sid})] = sid
+	}
+
+	// working holds each status record that says "working", keyed by block
+	// and record ID.
+	working := map[string]bool{}
+	statusReqs := map[string]string{} // request id -> block id
+	update := func() {
+		busy := len(working) > 0
+		switch {
+		case busy && !holding:
+			b.mu.Lock()
+			b.refs++
+			if b.idleTimer != nil {
+				b.idleTimer.Stop()
+				b.idleTimer = nil
+			}
+			b.mu.Unlock()
+			holding = true
+			log.Info("a program is working; keeping backend awake")
+		case !busy && holding:
+			holding = false
+			log.Info("nothing is working; backend may go idle")
+			b.ReleaseRef()
+		}
+	}
+	setRecord := func(blockID, recID, state string) {
+		key := blockID + "/" + recID
+		if state == "working" {
+			working[key] = true
+		} else {
+			delete(working, key)
+		}
+	}
+	askStatus := func(sid, blockID string) {
+		statusReqs[send("block.method", map[string]any{"session_id": sid, "block_id": blockID, "method": "program_status"})] = blockID
+	}
+
+	for {
+		_, raw, err := ws.ReadMessage()
+		if err != nil {
+			return
+		}
+		m, err := parseMsg(raw)
+		if err != nil {
+			continue
+		}
+		switch m.str("type") {
+		case "response":
+			id := m.str("id")
+			if sid, ok := attaches[id]; ok {
+				delete(attaches, id)
+				// Ask every block in the session for its current status.
+				seen := map[string]bool{}
+				for _, bid := range objectIDPattern.FindAll(m["payload"], -1) {
+					s := string(bid)
+					if len(s) > 6 && s[:6] == "block:" && !seen[s] {
+						seen[s] = true
+						askStatus(sid, s)
+					}
+				}
+			} else if blockID, ok := statusReqs[id]; ok {
+				delete(statusReqs, id)
+				var p struct {
+					Records []struct {
+						ID    string `json:"id"`
+						State string `json:"state"`
+					} `json:"records"`
+				}
+				_ = json.Unmarshal(m["payload"], &p)
+				for _, r := range p.Records {
+					setRecord(blockID, r.ID, r.State)
+				}
+				update()
+			}
+		case "event":
+			var ev struct {
+				Type    string `json:"type"`
+				Payload struct {
+					SessionID string `json:"session_id"`
+					Event     struct {
+						Type    string `json:"type"`
+						Payload struct {
+							BlockID string `json:"block_id"`
+							Name    string `json:"name"`
+							Payload struct {
+								ID     string `json:"id"`
+								Record *struct {
+									State string `json:"state"`
+								} `json:"record"`
+							} `json:"payload"`
+						} `json:"payload"`
+					} `json:"event"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(m["payload"], &ev) != nil || ev.Type != "session_event" {
+				continue
+			}
+			e := ev.Payload.Event
+			switch {
+			case e.Type == "block_event" && e.Payload.Name == "program_status_changed":
+				state := ""
+				if e.Payload.Payload.Record != nil {
+					state = e.Payload.Payload.Record.State
+				}
+				setRecord(e.Payload.BlockID, e.Payload.Payload.ID, state)
+				update()
+			case e.Type == "block_closed" || e.Type == "block_removed":
+				for k := range working {
+					if len(k) > len(e.Payload.BlockID) && k[:len(e.Payload.BlockID)] == e.Payload.BlockID {
+						delete(working, k)
+					}
+				}
+				update()
+			case e.Type == "block_created" || e.Type == "block_added":
+				if e.Payload.BlockID != "" {
+					askStatus(ev.Payload.SessionID, e.Payload.BlockID)
+				}
+			}
+		}
+	}
+}

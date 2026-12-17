@@ -22,6 +22,8 @@ type Provider interface {
 	Delete(ctx context.Context, name string) error
 	// SSHDestination is the ssh destination that reaches the backend.
 	SSHDestination(name string) string
+	// TemplateName is the machine new backends are forked from.
+	TemplateName() string
 }
 
 // ArchilProvider manages Archil sandboxes with the archil CLI. Each backend is
@@ -103,3 +105,5 @@ func (a *ArchilProvider) Delete(ctx context.Context, name string) error {
 func (a *ArchilProvider) SSHDestination(name string) string {
 	return name + ".archil"
 }
+
+func (a *ArchilProvider) TemplateName() string { return a.Template }

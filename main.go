@@ -38,6 +38,8 @@ type Config struct {
 	IdleTimeout      time.Duration
 	ConnectTimeout   time.Duration
 	ProvisionTimeout time.Duration
+	KeepAwake        bool
+	HTTP             string
 }
 
 type Dispatcher struct {
@@ -63,6 +65,8 @@ func main() {
 	flag.DurationVar(&cfg.IdleTimeout, "idle-timeout", 10*time.Minute, "close the connection to a backend after this long unused, so it can go idle")
 	flag.DurationVar(&cfg.ConnectTimeout, "connect-timeout", 2*time.Minute, "how long to wait for a backend's Rex server to answer")
 	flag.DurationVar(&cfg.ProvisionTimeout, "provision-timeout", 5*time.Minute, "how long to wait for a new backend")
+	flag.BoolVar(&cfg.KeepAwake, "keep-awake", true, "keep a backend awake while a program in it (such as Claude Code) reports that it is working")
+	flag.StringVar(&cfg.HTTP, "http", "127.0.0.1:7298", "address for the setup page (empty to turn it off)")
 	flag.StringVar(&archil.CLI, "archil", "archil", "archil CLI binary")
 	flag.StringVar(&archil.Profile, "archil-profile", "", "Archil profile to use (default: the CLI's current profile)")
 	flag.StringVar(&archil.Template, "template", "rex-claude-template", "Archil sandbox that new backends are forked from")
@@ -140,6 +144,20 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
+	if cfg.HTTP != "" {
+		setup := newSetup(d)
+		hln, err := net.Listen("tcp", cfg.HTTP)
+		if err != nil {
+			return fmt.Errorf("setup page: %w", err)
+		}
+		hsrv := &http.Server{Handler: setup.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		go func() { _ = hsrv.Serve(hln) }()
+		go func() {
+			<-ctx.Done()
+			_ = hsrv.Close()
+		}()
+		log.Info("setup page", "url", "http://"+hln.Addr().String())
+	}
 	log.Info("rex-dispatch ready", "listen", cfg.Listen, "spares", cfg.Spares, "on_close", cfg.OnClose)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
