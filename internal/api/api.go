@@ -129,7 +129,6 @@ type Client struct {
 
 func NewClient(sock string) *Client {
 	return &Client{http: &http.Client{
-		Timeout: 30 * time.Second,
 		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var nd net.Dialer
 			return nd.DialContext(ctx, "unix", sock)
@@ -159,7 +158,16 @@ func (c *Client) do(method, path string, body, out any) error {
 		}
 		rd = strings.NewReader(string(raw))
 	}
-	req, err := http.NewRequest(method, "http://rex-dispatch"+path, rd)
+	// Reading status should be quick. Actions can wait on a sandbox
+	// resuming, which can take most of a minute, and abandoning one cancels
+	// it on the server too, so give them longer; the server bounds each.
+	timeout := 30 * time.Second
+	if method != http.MethodGet {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, "http://rex-dispatch"+path, rd)
 	if err != nil {
 		return err
 	}
