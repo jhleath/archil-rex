@@ -101,18 +101,22 @@ func (d *Dispatcher) serveTemplateOpen(w http.ResponseWriter, r *http.Request) {
 	d.mgr.RecycleSpares()
 	ctx, cancel := context.WithTimeout(r.Context(), d.cfg.ConnectTimeout)
 	defer cancel()
+	start := time.Now()
 	if err := d.mgr.prov.Wake(ctx, d.mgr.prov.TemplateName()); err != nil {
 		d.mgr.templateOpen.Store(false)
 		d.mgr.refill()
 		writeJSON(w, map[string]any{"error": err.Error()})
 		return
 	}
+	woke := time.Since(start)
 	if err := d.installHelper(ctx); err != nil {
 		d.mgr.templateOpen.Store(false)
 		d.mgr.refill()
 		writeJSON(w, map[string]any{"error": err.Error()})
 		return
 	}
+	d.log.Info("template open", "took", time.Since(start).Round(time.Millisecond),
+		"resume", woke.Round(time.Millisecond), "first_ssh", (time.Since(start) - woke).Round(time.Millisecond))
 	writeJSON(w, map[string]any{
 		"ssh":     d.cfg.SSH,
 		"dest":    d.mgr.prov.SSHDestination(d.mgr.prov.TemplateName()),

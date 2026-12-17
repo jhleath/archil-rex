@@ -43,10 +43,15 @@ type Backend struct {
 	watchStop chan struct{}
 	program   string // summary of program states, from the watcher
 	sumTimer  *time.Timer
-	lastInput time.Time  // when someone last typed into it
-	sleeping  bool       // paused for being idle; woken by the next request
-	wakeMu    sync.Mutex // one wake or idle pause at a time
-	template  bool       // the template machine itself: never spare, never retired
+	lastInput time.Time     // when someone last typed into it
+	sleeping  bool          // paused for being idle (see idle.go)
+	awake     chan struct{} // while asleep: closed once awake again
+	wakeDone  chan struct{} // while being woken: closed when that ends
+	wakeErr   error         // why the last wake failed
+	wakeFail  chan struct{} // closed when a wake fails
+	wakeMu    sync.Mutex    // one wake or idle pause at a time
+	connMu    sync.Mutex    // one connect at a time
+	template  bool          // the template machine itself: never spare, never retired
 }
 
 // Acquire marks the backend in use and returns the socket of its Rex server,
@@ -122,18 +127,54 @@ func (b *Backend) forwardAlive() bool {
 	}
 }
 
-// connect makes sure the ssh forward to the backend's Rex server is up and
-// the server answers.
+// connect makes sure the backend is awake, its ssh forward is up, and its
+// Rex server answers.
 func (b *Backend) connect(ctx context.Context) (string, error) {
+	if err := b.awaken(ctx, "used"); err != nil {
+		return "", fmt.Errorf("waking %s: %w", b.Name, err)
+	}
+	return b.forward(ctx, true)
+}
+
+// forward makes sure the ssh forward to the backend's Rex server is up and
+// the server answers. check says to make sure the sandbox is running first,
+// which a backend just woken doesn't need.
+func (b *Backend) forward(ctx context.Context, check bool) (string, error) {
+	b.connMu.Lock()
+	defer b.connMu.Unlock()
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.forwardAlive() {
-		return b.sock, nil
+		sock := b.sock
+		b.mu.Unlock()
+		return sock, nil
 	}
-	if err := b.m.prov.Wake(ctx, b.Name); err != nil {
-		return "", err
+	b.mu.Unlock()
+	if check {
+		if err := b.m.prov.Wake(ctx, b.Name); err != nil {
+			return "", err
+		}
 	}
-	sock := filepath.Join(b.m.cfg.StateDir, "fwd", b.Name+".sock")
+	deadline := time.Now().Add(b.m.cfg.ConnectTimeout)
+	for {
+		sock, retry, err := b.startForward(ctx, deadline)
+		if err == nil || !retry || time.Now().After(deadline) {
+			return sock, err
+		}
+		// ssh gave up, as it can while a sandbox that was just resumed
+		// is still finding its feet. Try again.
+		b.m.log.Debug("ssh forward failed; trying again", "backend", b.Name, "err", err)
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// startForward runs ssh to forward the backend's Rex server socket and waits
+// until the server answers through it. retry says ssh exited early.
+func (b *Backend) startForward(ctx context.Context, deadline time.Time) (sock string, retry bool, err error) {
+	sock = filepath.Join(b.m.cfg.StateDir, "fwd", b.Name+".sock")
 	_ = os.MkdirAll(filepath.Dir(sock), 0o700)
 	_ = os.Remove(sock)
 	args := []string{
@@ -146,6 +187,9 @@ func (b *Backend) connect(ctx context.Context) (string, error) {
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=none",
 		"-o", "BatchMode=yes",
+		// A sandbox that was just resumed may not answer the first try
+		// for a while; a new try can get through sooner.
+		"-o", "ConnectTimeout=10",
 		"-L", sock + ":" + b.m.cfg.RemoteSocket,
 		"--", b.m.prov.SSHDestination(b.Name),
 	}
@@ -153,27 +197,34 @@ func (b *Backend) connect(ctx context.Context) (string, error) {
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("starting ssh to %s: %w", b.Name, err)
+		return "", false, fmt.Errorf("starting ssh to %s: %w", b.Name, err)
 	}
 	done := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
 		close(done)
 	}()
+	b.mu.Lock()
 	b.fwd, b.fwdDone, b.sock = cmd, done, sock
+	b.mu.Unlock()
+	fail := func(retry bool, err error) (string, bool, error) {
+		b.mu.Lock()
+		if b.fwd == cmd {
+			b.killForwardLocked()
+		}
+		b.mu.Unlock()
+		return "", retry, err
+	}
 
 	// Wait until the Rex server answers through the forward. A new fork's
 	// server may still be starting.
-	deadline := time.Now().Add(b.m.cfg.ConnectTimeout)
 	var lastErr error
 	for time.Now().Before(deadline) {
 		select {
 		case <-done:
-			b.fwd = nil
-			return "", fmt.Errorf("ssh to %s exited: %s", b.Name, strings.TrimSpace(stderr.String()))
+			return fail(true, fmt.Errorf("ssh to %s exited: %s", b.Name, strings.TrimSpace(stderr.String())))
 		case <-ctx.Done():
-			b.killForwardLocked()
-			return "", ctx.Err()
+			return fail(false, ctx.Err())
 		default:
 		}
 		if _, err := os.Stat(sock); err == nil {
@@ -181,14 +232,15 @@ func (b *Backend) connect(ctx context.Context) (string, error) {
 			lastErr = probeRex(pctx, sock)
 			cancel()
 			if lastErr == nil {
+				b.mu.Lock()
 				b.startWatchLocked()
-				return sock, nil
+				b.mu.Unlock()
+				return sock, false, nil
 			}
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
-	b.killForwardLocked()
-	return "", fmt.Errorf("rex server on %s did not answer: %v", b.Name, lastErr)
+	return fail(false, fmt.Errorf("rex server on %s did not answer: %v", b.Name, lastErr))
 }
 
 // startWatchLocked (re)starts the watcher on the current forward, so that it

@@ -94,7 +94,8 @@ func (d *Dispatcher) serveData(w http.ResponseWriter, r *http.Request) {
 	sock, name := d.lobbySock, "lobby"
 	if info.backend != nil {
 		name = info.backend.Name
-		info.backend.touch(context.Background(), false)
+		// A ticket comes from a backend that was awake moments ago, so
+		// this wakes it only if it was paused in between.
 		ctx, cancel := context.WithTimeout(context.Background(), d.cfg.ConnectTimeout)
 		s, err := info.backend.Acquire(ctx)
 		cancel()
@@ -123,11 +124,19 @@ func (d *Dispatcher) serveData(w http.ResponseWriter, r *http.Request) {
 	}
 
 	done := make(chan struct{}, 2)
+	stop := make(chan struct{})
+	defer close(stop)
+	live := keepalive(client, stop, func() {
+		d.log.Debug("data client answers pings", "backend", name)
+	})
 	// client -> server
 	go func() {
 		defer func() { done <- struct{}{} }()
 		for {
 			t, b, err := client.ReadMessage()
+			if err == nil {
+				live.heard()
+			}
 			if err != nil {
 				_ = server.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
 				return
@@ -154,7 +163,7 @@ func (d *Dispatcher) serveData(w http.ResponseWriter, r *http.Request) {
 			if info.remoteID != nil {
 				b = bytes.ReplaceAll(b, info.remoteID, info.lobbyID)
 			}
-			if err := client.WriteMessage(t, b); err != nil {
+			if err := writeTo(client, t, b); err != nil {
 				return
 			}
 		}

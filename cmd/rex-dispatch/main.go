@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/jhleath/archil-rex/internal/archil"
@@ -70,11 +72,24 @@ func main() {
 		cfg.Address = cfg.Listen
 	}
 
-	level := slog.LevelInfo
+	// SIGUSR1 turns debug logging on and off.
+	level := new(slog.LevelVar)
 	if os.Getenv("REX_DISPATCH_DEBUG") != "" {
-		level = slog.LevelDebug
+		level.Set(slog.LevelDebug)
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	usr1 := make(chan os.Signal, 1)
+	signal.Notify(usr1, syscall.SIGUSR1)
+	go func() {
+		for range usr1 {
+			if level.Level() == slog.LevelDebug {
+				level.Set(slog.LevelInfo)
+			} else {
+				level.Set(slog.LevelDebug)
+			}
+			log.Info("log level changed", "level", level.Level())
+		}
+	}()
 	if err := server.Run(cfg, a, log); err != nil {
 		log.Error("exiting", "err", err)
 		os.Exit(1)

@@ -122,8 +122,11 @@ changes.
 - **Idle sandboxes pause.** When nobody has typed into a session for 5
   minutes and Claude isn't working, its sandbox is paused. The session stays
   in Rex.
-- **Typing wakes it up.** A paused sandbox resumes in a few seconds, with
-  everything exactly as it was.
+- **Typing wakes it up.** A paused sandbox resumes with everything exactly
+  as it was, and what you typed arrives once it's up. Only looking at a
+  session doesn't wake it, so a Mac reconnecting in its sleep wakes nothing;
+  but switching to a session within a couple of minutes of typing elsewhere
+  starts waking it right away.
 - **Claude at work keeps its sandbox awake.** That includes the background
   commands it starts. rex-dispatch can tell because Claude Code reports its
   status to Rex with the

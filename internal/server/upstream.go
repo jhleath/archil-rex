@@ -30,6 +30,7 @@ type Upstream struct {
 	wmu sync.Mutex
 
 	mu       sync.Mutex
+	sleeping bool // waiting for the backend to wake
 	ready    bool
 	failed   error
 	closed   bool
@@ -63,12 +64,27 @@ func newUpstream(c *ClientConn, b *Backend) *Upstream {
 	}
 }
 
+// maxHeld is how many requests may wait for a sleeping backend.
+const maxHeld = 256
+
+// waiting reports whether the connection is waiting for its backend to wake.
+func (u *Upstream) waiting() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.sleeping
+}
+
 // Send forwards a client request to this server.
 func (u *Upstream) Send(id, method string, raw []byte) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.failed != nil {
 		u.c.send(errorResponse(id, "backend_unavailable", u.failed.Error(), 503))
+		return
+	}
+	if !u.ready && u.sleeping && len(u.queue) >= maxHeld {
+		// Something keeps asking a sleeping backend, and nobody wakes it.
+		u.c.send(errorResponse(id, "backend_unavailable", u.name+" is asleep; type in it to wake it", 503))
 		return
 	}
 	u.pending[id] = method
@@ -140,7 +156,9 @@ func (u *Upstream) writeLocked(raw []byte) error {
 func (u *Upstream) start(ctx context.Context) {
 	go func() {
 		if err := u.connect(ctx); err != nil {
-			u.c.d.log.Warn("connecting upstream", "upstream", u.name, "err", err)
+			if ctx.Err() == nil {
+				u.c.d.log.Warn("connecting upstream", "upstream", u.name, "err", err)
+			}
 			u.fail(err)
 		}
 	}()
@@ -149,6 +167,24 @@ func (u *Upstream) start(ctx context.Context) {
 func (u *Upstream) connect(ctx context.Context) error {
 	sock := u.c.d.lobbySock
 	if u.backend != nil {
+		if u.backend.asleep() {
+			// Requests queue until something wakes the backend: input
+			// from this client or another (see idle.go).
+			u.c.d.log.Info("holding a client's requests until its backend wakes", "backend", u.name)
+			u.mu.Lock()
+			u.sleeping = true
+			u.mu.Unlock()
+			select {
+			case <-u.backend.whenAwake():
+			case <-u.backend.wakeFailed():
+				return fmt.Errorf("waking %s failed", u.name)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			u.mu.Lock()
+			u.sleeping = false
+			u.mu.Unlock()
+		}
 		s, err := u.backend.Acquire(ctx)
 		if err != nil {
 			return err
@@ -220,7 +256,30 @@ func (u *Upstream) connect(ctx context.Context) error {
 		// The lobby's welcome is the one the client sees.
 		u.c.onLobbyWelcome(welcome, raw)
 	} else {
-		u.replayState()
+		// Bring the backend up to date first, and wait until it has
+		// attached the client's sessions: a request queued meanwhile,
+		// such as the key press that woke the backend, may need them.
+		setup, attached := u.replayState()
+		go u.readLoop()
+		u.mu.Lock()
+		for _, q := range setup {
+			if err := u.writeLocked(q.raw); err != nil {
+				u.mu.Unlock()
+				u.closeWith(err)
+				u.initReply <- nil
+				return nil
+			}
+		}
+		u.mu.Unlock()
+		var reply msg
+		if attached != nil {
+			select {
+			case reply = <-attached:
+			case <-time.After(30 * time.Second):
+			case <-ctx.Done():
+			}
+		}
+		u.initReply <- reply
 	}
 
 	u.mu.Lock()
@@ -235,16 +294,19 @@ func (u *Upstream) connect(ctx context.Context) error {
 	u.ready = true
 	u.mu.Unlock()
 
-	go u.readLoop()
+	if u.backend == nil {
+		go u.readLoop()
+	}
 	return nil
 }
 
-// replayState brings a new backend connection up to date with what the
-// client has already told the lobby: its bootstrap (so the backend sends
-// events) and its client.* registrations such as its keymap.
-func (u *Upstream) replayState() {
+// replayState returns the requests that bring a new backend connection up to
+// date with what the client has already told the lobby: its bootstrap (so
+// the backend sends events, and the client's sessions there are attached)
+// and its client.* registrations such as its keymap. The bootstrap's reply
+// comes on attached, which is nil when there is no bootstrap.
+func (u *Upstream) replayState() (first []queued, attached chan msg) {
 	bootstrap, replay := u.c.snapshotState()
-	var first []queued
 	if bootstrap != nil {
 		p := msg{}
 		for k, v := range bootstrap {
@@ -256,17 +318,12 @@ func (u *Upstream) replayState() {
 		}
 		b, _ := json.Marshal(ids)
 		p["attach_session_ids"] = b
-		ch := u.sendInternalFirst(&first, "session.bootstrap", p)
-		go func() { u.initReply <- <-ch }()
-	} else {
-		u.initReply <- nil
+		attached = u.sendInternalFirst(&first, "session.bootstrap", p)
 	}
 	for method, payload := range replay {
 		u.sendInternalFirst(&first, method, payload)
 	}
-	u.mu.Lock()
-	u.queue = append(first, u.queue...)
-	u.mu.Unlock()
+	return first, attached
 }
 
 func (u *Upstream) sendInternalFirst(first *[]queued, method string, payload any) chan msg {

@@ -99,6 +99,7 @@ func Run(cfg *Config, prov *archil.Client, log *slog.Logger) error {
 		return err
 	}
 	defer mgr.Shutdown()
+	mgr.FindSleeping(ctx)
 	go mgr.RunPool(ctx)
 	go mgr.RunIdle(ctx)
 

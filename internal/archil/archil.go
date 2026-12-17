@@ -97,6 +97,18 @@ func (a *Client) Wake(ctx context.Context, name string) error {
 	return err
 }
 
+// Resume resumes a sandbox that is known to be paused, without asking for
+// its status first. If it wasn't paused after all, it falls back to Wake.
+func (a *Client) Resume(ctx context.Context, name string) error {
+	if _, err := a.Run(ctx, "sandbox", "resume", name, "-o", "json"); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return a.Wake(ctx, name)
+	}
+	return nil
+}
+
 func (a *Client) Pause(ctx context.Context, name string) error {
 	st, err := a.Status(ctx, name)
 	if err == nil && (st == "paused" || st == "pausing" || st == "stopped") {
