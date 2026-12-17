@@ -133,7 +133,7 @@ Each sandbox runs a real Rex server, so everything Rex does works as usual.
 
 | Flag | Default | |
 | --- | --- | --- |
-| `-template` | `rex-claude-template` | Sandbox new sessions are forked from |
+| `-template` | `rex-dispatch-template` | Sandbox new sessions are forked from |
 | `-spares` | `1` | Spare sandboxes to keep ready, so ⌘N is instant (also in Settings) |
 | `-on-close` | `delete` | What to do with a closed session's sandbox: `delete`, `pause`, or `keep` |
 | `-idle-pause` | `5m` | Pause a sandbox after this long without input while nothing in it works (`0`: never) |

@@ -109,7 +109,7 @@ func main() {
 	flag.BoolVar(&cfg.Dashboard, "dashboard", true, "show a read-only \"sandboxes\" session listing every sandbox and what it is doing")
 	flag.StringVar(&archil.CLI, "archil", "archil", "archil CLI binary")
 	flag.StringVar(&archil.Profile, "archil-profile", "", "Archil profile to use (default: the CLI's current profile)")
-	flag.StringVar(&archil.Template, "template", "rex-claude-template", "Archil sandbox that new backends are forked from")
+	flag.StringVar(&archil.Template, "template", "rex-dispatch-template", "Archil sandbox that new backends are forked from")
 	flag.DurationVar(&cfg.IdlePause, "idle-pause", 5*time.Minute, "pause a session's sandbox after this long without input while nothing in it is working (0 never does)")
 	flag.Parse()
 	// Settings changed in the settings tab stick, unless a flag says otherwise.
