@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Provider creates and manages the machines that back sessions. Each backend
@@ -37,6 +39,8 @@ type ArchilProvider struct {
 	CLI      string // path to the archil CLI
 	Profile  string // optional Archil profile
 	Template string // template sandbox to fork
+
+	forkMu sync.Mutex // one fork of the template at a time
 }
 
 func (a *ArchilProvider) run(ctx context.Context, args ...string) ([]byte, error) {
@@ -52,9 +56,22 @@ func (a *ArchilProvider) run(ctx context.Context, args ...string) ([]byte, error
 	return stdout.Bytes(), nil
 }
 
+// Fork copies the template. The template can be running or paused, but not
+// in between (pausing, resuming, or mid-fork), so wait that out.
 func (a *ArchilProvider) Fork(ctx context.Context, name string) error {
-	_, err := a.run(ctx, "sandbox", "fork", a.Template, name, "-o", "json")
-	return err
+	a.forkMu.Lock()
+	defer a.forkMu.Unlock()
+	for {
+		_, err := a.run(ctx, "sandbox", "fork", a.Template, name, "-o", "json")
+		if err == nil || !strings.Contains(err.Error(), "while it is") {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 func (a *ArchilProvider) status(ctx context.Context, name string) (string, error) {
@@ -90,7 +107,11 @@ func (a *ArchilProvider) Wake(ctx context.Context, name string) error {
 }
 
 func (a *ArchilProvider) Pause(ctx context.Context, name string) error {
-	_, err := a.run(ctx, "sandbox", "pause", name, "-o", "json")
+	st, err := a.status(ctx, name)
+	if err == nil && (st == "paused" || st == "pausing" || st == "stopped") {
+		return nil
+	}
+	_, err = a.run(ctx, "sandbox", "pause", name, "-o", "json")
 	return err
 }
 

@@ -40,6 +40,7 @@ type Config struct {
 	ConnectTimeout   time.Duration
 	ProvisionTimeout time.Duration
 	KeepAwake        bool
+	IdlePause        time.Duration
 	HTTP             string
 	HTTPToken        string
 	SessionCommand   string
@@ -52,6 +53,9 @@ type Dispatcher struct {
 	mgr       *Manager
 	lobbySock string
 	tickets   ticketStore
+
+	clientsMu sync.Mutex
+	clients   map[*ClientConn]bool
 
 	dashMu      sync.Mutex
 	dashboardID string // the lobby's read-only "sandboxes" session
@@ -76,6 +80,8 @@ func main() {
 			os.Exit(runStatus(os.Args[2:]))
 		case "template-session":
 			os.Exit(runTemplateSession(os.Args[2:]))
+		case "login":
+			os.Exit(runLogin(os.Args[2:]))
 		}
 	}
 	home, _ := os.UserHomeDir()
@@ -100,7 +106,14 @@ func main() {
 	flag.StringVar(&archil.CLI, "archil", "archil", "archil CLI binary")
 	flag.StringVar(&archil.Profile, "archil-profile", "", "Archil profile to use (default: the CLI's current profile)")
 	flag.StringVar(&archil.Template, "template", "rex-claude-template", "Archil sandbox that new backends are forked from")
+	flag.DurationVar(&cfg.IdlePause, "idle-pause", 5*time.Minute, "pause a session's sandbox after this long without input while nothing in it is working (0 never does)")
 	flag.Parse()
+	// Settings changed in the settings tab stick, unless a flag says otherwise.
+	set := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if saved := loadSettings(cfg.StateDir); saved.Spares != nil && !set["spares"] {
+		cfg.Spares = *saved.Spares
+	}
 
 	if cfg.OnClose != "delete" && cfg.OnClose != "pause" && cfg.OnClose != "keep" {
 		fmt.Fprintln(os.Stderr, "-on-close must be delete, pause, or keep")
@@ -138,8 +151,9 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 	}
 	defer mgr.Shutdown()
 	go mgr.RunPool(ctx)
+	go mgr.RunIdle(ctx)
 
-	d := &Dispatcher{cfg: cfg, log: log, mgr: mgr, lobbySock: lobbySock}
+	d := &Dispatcher{cfg: cfg, log: log, mgr: mgr, lobbySock: lobbySock, clients: map[*ClientConn]bool{}}
 
 	// Anything that isn't the control or data socket goes to the lobby.
 	lobbyProxy := &httputil.ReverseProxy{
@@ -190,9 +204,11 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 	local.Handle("/", setup.Handler())
 	local.HandleFunc("POST /api/template/open", d.serveTemplateOpen(setup))
 	local.HandleFunc("POST /api/template/closed", func(w http.ResponseWriter, r *http.Request) {
-		d.mgr.TemplateChanged(0)
+		go d.templateClosed(setup)
 		writeJSON(w, map[string]any{})
 	})
+	local.HandleFunc("POST /api/backends/{name}/{action}", d.serveBackendAction)
+	local.HandleFunc("POST /api/settings", d.serveSettings)
 	ssrv := &http.Server{Handler: local, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = ssrv.Serve(sln) }()
 	go func() {
@@ -223,7 +239,6 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 	if cfg.Dashboard {
 		go d.keepDashboard(ctx, statusSock)
 	}
-	go d.cleanTemplateSessions(ctx)
 	log.Info("rex-dispatch ready", "listen", cfg.Listen, "spares", cfg.Spares, "on_close", cfg.OnClose)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

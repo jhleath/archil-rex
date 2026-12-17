@@ -192,7 +192,7 @@ func (s *Setup) serveStatus(w http.ResponseWriter, r *http.Request) {
 		"claude":   map[string]any{"logged_in": loggedIn, "logged_in_at": at},
 		"login":    login,
 		"backends": s.d.mgr.Snapshot(),
-		"options":  map[string]any{"spares": s.d.cfg.Spares, "on_close": s.d.cfg.OnClose, "keep_awake": s.d.cfg.KeepAwake},
+		"options":  map[string]any{"spares": s.d.mgr.SpareCount(), "http": s.d.cfg.HTTP, "state_dir": s.d.cfg.StateDir, "on_close": s.d.cfg.OnClose, "keep_awake": s.d.cfg.KeepAwake},
 	})
 }
 
@@ -556,4 +556,30 @@ func screenTail(text string, n int) string {
 		t = "…" + t[len(t)-n:]
 	}
 	return t
+}
+
+// adoptToken picks up a token saved in the template by `rex-dispatch login`
+// or the template session, and gives it to the sandboxes that are open.
+func (s *Setup) adoptToken(ctx context.Context) {
+	out, _ := s.sshRun(ctx, s.dest(), "cat "+tokenProfilePath+" 2>/dev/null", nil)
+	tok := tokenPattern.FindString(string(out))
+	s.mu.Lock()
+	same := tok == s.saved.Token
+	if tok != "" && !same {
+		s.saved = setupState{Token: tok, LoggedInAt: time.Now().UTC()}
+		s.saveLocked()
+	}
+	s.mu.Unlock()
+	if tok == "" || same {
+		return
+	}
+	s.d.log.Info("claude signed in from the template")
+	script := fmt.Sprintf("# Written by rex-dispatch: Claude Code's long-lived token.\nexport CLAUDE_CODE_OAUTH_TOKEN=%s\n", tok)
+	s.d.mgr.PushToBackends(func(ctx context.Context, dest string) error {
+		_, err := s.sshRun(ctx, dest, "umask 077 && mkdir -p /etc/profile.d && cat > "+tokenProfilePath, []byte(script))
+		if err == nil {
+			err = s.answerFirstRun(ctx, dest)
+		}
+		return err
+	})
 }

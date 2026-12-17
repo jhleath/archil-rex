@@ -78,7 +78,7 @@ You need the [Archil CLI](https://archil.com), signed in, and Rex.
 3. **Add the host to Rex.** In Rex, choose **Add Host…** and paste
    `~/.local/state/rex-dispatch/rex.sock`. That's the last step outside Rex.
 
-4. **Open the `sandboxes` session and press `t`.** The first time, it asks
+4. **Open the `rex-dispatch` session and press `t`.** The first time, it asks
    you to sign in to Claude: open the link, paste the code. That makes a
    long-lived token that every sandbox starts with. Then Claude opens in the
    template, ready to set it up: tell it what tools to install and which
@@ -86,16 +86,44 @@ You need the [Archil CLI](https://archil.com), signed in, and Rex.
 
 Press ⌘N on the host for a session in a fresh sandbox, with Claude running.
 
-## The `sandboxes` session
+## The `rex-dispatch` session
 
-Besides your own sessions, the host lists one more: `sandboxes`, a table of
-every sandbox, whether its machine is running or paused, and what Claude is
-doing in it (working, waiting on you, idle). `rex-dispatch status` prints the
-same table.
+Besides your own sessions, the host lists one more, `rex-dispatch`, with a
+dashboard in it. Press **Tab** to switch between its two views.
 
-Press `t` there to open the template sandbox in that terminal. Whatever you
-change there, every new session starts with. When you leave it, the spare
-sandboxes are replaced with fresh forks, so the next ⌘N has your changes.
+**Sandboxes** lists every session: what Claude called it, whether its
+machine is running or paused, and what Claude is doing (working, waiting on
+you, idle). Below the list is a summary of the selected session: what you
+asked, Claude's last reply, cost and lines changed. Keys:
+
+| Key | |
+| --- | --- |
+| `↑` `↓` | Select |
+| `/` | Search sessions, including their summaries |
+| `a` | Archive: pause the sandbox and hide the session from Rex |
+| `r` | Restore an archived session |
+| `x` | Delete a session and its sandbox |
+| `s` | Refresh the summary |
+| `t` | Open the template |
+
+**Settings** signs you in to Claude (again) or out, opens the template, and
+changes how many spare sandboxes are kept ready.
+
+Opening the template (`t`) runs Claude in the template sandbox, in that
+terminal. Whatever you change there, every new session starts with. Exit
+Claude to get back; the template is paused and the spares are replaced, so
+the next ⌘N has your changes. `rex-dispatch status` prints the table.
+
+## Idle sandboxes
+
+A session's sandbox is paused when nobody has typed into it for
+`-idle-pause` (5 minutes) and nothing in it reports that it's working.
+Claude Code reports working while it runs a turn and while background shells
+it started are still running, so those keep the sandbox awake. The session
+stays in Rex; typing into it resumes the sandbox in a few seconds.
+
+Exiting Claude closes the session, which deletes its sandboxes (see
+`-on-close`). To keep one for later without paying for it, archive it.
 
 Credentials you add to the template are copied into every sandbox. For
 GitHub, prefer a fine-grained token limited to the repositories you need.
@@ -108,12 +136,13 @@ sign you in to Claude.
 | Flag | Default | |
 | --- | --- | --- |
 | `-template` | `rex-claude-template` | Sandbox new sessions are forked from |
-| `-spares` | `1` | Spare sandboxes to keep ready, so ⌘N is instant |
+| `-spares` | `1` | Spare sandboxes to keep ready, so ⌘N is instant (also in Settings) |
 | `-on-close` | `delete` | What to do with a closed session's sandbox: `delete`, `pause`, or `keep` |
 | `-idle-timeout` | `10m` | Disconnect from an unused sandbox after this long |
 | `-keep-awake` | `true` | Keep a sandbox awake while a program in it reports it is working |
 | `-session-command` | `claude` | What a new session's first tab runs (a shell is left when it exits) |
-| `-dashboard` | `true` | List the `sandboxes` session |
+| `-dashboard` | `true` | List the `rex-dispatch` dashboard session |
+| `-idle-pause` | `5m` | Pause a sandbox after this long without input while nothing in it works (`0` never) |
 | `-http` | `127.0.0.1:7298` | Setup page address (empty turns it off) |
 | `-http-token` | | Token the setup page asks for; generated when `-http` isn't a loopback address |
 | `-listen` | `STATE_DIR/rex.sock` | Socket Rex connects to |

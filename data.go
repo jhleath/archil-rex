@@ -100,6 +100,7 @@ func (d *Dispatcher) serveData(w http.ResponseWriter, r *http.Request) {
 	sock, name := d.lobbySock, "lobby"
 	if info.backend != nil {
 		name = info.backend.Name
+		info.backend.touch(context.Background(), false)
 		ctx, cancel := context.WithTimeout(context.Background(), d.cfg.ConnectTimeout)
 		s, err := info.backend.Acquire(ctx)
 		cancel()

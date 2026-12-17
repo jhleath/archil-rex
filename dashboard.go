@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -15,17 +14,14 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
-	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 )
 
-const dashboardLabel = "sandboxes"
+const dashboardLabel = "rex-dispatch"
 
 // rexConn is a simple, sequential connection to a Rex server, for the
 // dispatcher's own requests.
@@ -123,15 +119,9 @@ func (d *Dispatcher) keepDashboard(ctx context.Context, statusSock string) {
 				cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 				created, err := callRex(cctx, d.lobbySock, "session.create", map[string]any{
 					"label": dashboardLabel,
-					"initial_windows": []any{map[string]any{
-						"window_label": "sandboxes",
-						"layout": map[string]any{"block": map[string]any{
-							"flavor": "com.superlogical.terminal.shell",
-							"options": map[string]any{
-								"command": []string{self, "status", "-watch", "-socket", statusSock},
-							},
-						}},
-					}},
+					"initial_windows": []any{
+						dashboardWindow("dashboard", []string{self, "status", "-watch", "-socket", statusSock}),
+					},
 				})
 				cancel()
 				if err != nil {
@@ -149,6 +139,16 @@ func (d *Dispatcher) keepDashboard(ctx context.Context, statusSock string) {
 			return
 		case <-time.After(30 * time.Second):
 		}
+	}
+}
+
+func dashboardWindow(label string, command []string) map[string]any {
+	return map[string]any{
+		"window_label": label,
+		"layout": map[string]any{"block": map[string]any{
+			"flavor":  "com.superlogical.terminal.shell",
+			"options": map[string]any{"command": command},
+		}},
 	}
 }
 
@@ -189,65 +189,14 @@ func runStatus(args []string) int {
 		fmt.Print(render())
 		return 0
 	}
-	return watchStatus(client, render)
-}
-
-// watchStatus redraws the table every two seconds. It's read-only, except
-// that t opens the template. It polls the terminal rather than reading it in
-// the background, so that ssh gets the terminal to itself.
-func watchStatus(client *http.Client, render func() string) int {
-	signal.Ignore(os.Interrupt)
-	fd := int(os.Stdin.Fd())
-	for {
-		raw, rawErr := term.MakeRaw(fd)
-		fmt.Print("\x1b[?25l")
-		for {
-			fmt.Print("\x1b[H\x1b[2J" + strings.ReplaceAll(render(), "\n", "\r\n"))
-			if waitForT(fd, 2*time.Second) {
-				break
-			}
-		}
-		if rawErr == nil {
-			_ = term.Restore(fd, raw)
-		}
-		fmt.Print("\x1b[H\x1b[2J\x1b[?25h")
-		openTemplate(client)
-	}
-}
-
-// waitForT waits up to d for input, and reports whether t was typed.
-func waitForT(fd int, d time.Duration) bool {
-	deadline := time.Now().Add(d)
-	for {
-		left := time.Until(deadline)
-		if left <= 0 {
-			return false
-		}
-		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-		n, err := unix.Poll(fds, int(left/time.Millisecond)+1)
-		if err != nil || n == 0 {
-			if err != nil && err != unix.EINTR {
-				time.Sleep(left)
-			}
-			continue
-		}
-		buf := make([]byte, 64)
-		m, err := unix.Read(fd, buf)
-		if err != nil || m == 0 {
-			time.Sleep(left) // no terminal: just keep drawing
-			return false
-		}
-		if bytes.ContainsAny(buf[:m], "tT") {
-			return true
-		}
-	}
+	return runTUI(client)
 }
 
 // openTemplate connects this terminal to the template sandbox until the
 // person leaves it, then asks rex-dispatch to refresh the spares.
-func openTemplate(client *http.Client) {
+func openTemplate(client *http.Client, what string) {
 	fmt.Print("Waking the template…\n")
-	resp, err := client.Post("http://rex-dispatch/api/template/open", "application/json", nil)
+	resp, err := client.Post("http://rex-dispatch/api/template/open?for="+what, "application/json", nil)
 	var r struct {
 		SSH, Dest, Command, Error string
 	}
@@ -282,13 +231,17 @@ type statusView struct {
 		Status string `json:"status"`
 	} `json:"template"`
 	Claude struct {
-		LoggedIn bool `json:"logged_in"`
+		LoggedIn   bool      `json:"logged_in"`
+		LoggedInAt time.Time `json:"logged_in_at"`
 	} `json:"claude"`
 	Backends []backendInfo `json:"backends"`
 	Options  struct {
-		Spares  int    `json:"spares"`
-		OnClose string `json:"on_close"`
+		Spares   int    `json:"spares"`
+		OnClose  string `json:"on_close"`
+		HTTP     string `json:"http"`
+		StateDir string `json:"state_dir"`
 	} `json:"options"`
+	Socket string `json:"socket"`
 }
 
 func (st statusView) table(interactive bool) string {

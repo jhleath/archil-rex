@@ -44,7 +44,7 @@ Help them set it up. Typical requests:
 - Set up git identity and GitHub access. Every future sandbox gets a copy of any credential stored here, so recommend a fine-grained GitHub personal access token limited to the repositories they need, and set it up with ` + "`gh auth login --with-token`" + ` rather than a broad token or an SSH key for their whole account. Never print secrets back, and keep them out of shell history.
 - Shell configuration, dotfiles, editor settings.
 
-Keep the template tidy: clean package caches when you're done with a big install, and don't leave large temporary files behind, since every fork carries them. When they're finished, tell them to exit Claude and then the shell (Ctrl-D twice) to return to the sandboxes table; new sessions include the changes about a minute after that.`
+Keep the template tidy: clean package caches when you're done with a big install, and don't leave large temporary files behind, since every fork carries them. When they're finished, tell them to exit Claude (/exit, or Ctrl-D) to return to the sandboxes table; new sessions include the changes within a few seconds of that.`
 )
 
 // helperBinary returns the path of a build of this program for the template
@@ -103,25 +103,8 @@ func (d *Dispatcher) serveTemplateOpen(s *Setup) http.HandlerFunc {
 		writeJSON(w, map[string]any{
 			"ssh":     d.cfg.SSH,
 			"dest":    d.mgr.prov.SSHDestination(d.mgr.prov.TemplateName()),
-			"command": remoteHelper + " template-session; exec bash -l",
+			"command": remoteHelper + map[bool]string{true: " login", false: " template-session"}[r.URL.Query().Get("for") == "login"],
 		})
-	}
-}
-
-// cleanTemplateSessions removes Rex sessions left in the template by earlier
-// versions, which every fork would otherwise copy.
-func (d *Dispatcher) cleanTemplateSessions(ctx context.Context) {
-	t := d.mgr.Template()
-	actx, cancel := context.WithTimeout(ctx, d.cfg.ConnectTimeout)
-	defer cancel()
-	sock, err := t.Acquire(actx)
-	if err != nil {
-		d.log.Warn("checking the template for sessions", "err", err)
-		return
-	}
-	defer t.ReleaseRef()
-	if err := clearSessions(actx, sock); err != nil {
-		d.log.Warn("clearing sessions from the template", "err", err)
 	}
 }
 
@@ -129,8 +112,8 @@ func (d *Dispatcher) cleanTemplateSessions(ctx context.Context) {
 // template: sign in to Claude if needed, then open Claude to customize the
 // template.
 func runTemplateSession(args []string) int {
-	fmt.Print("\x1b[1mrex-dispatch template\x1b[0m\n")
-	fmt.Print("Changes you make here are copied into every new session.\n\n")
+	fmt.Print(bannerText())
+	fmt.Print("  " + sBold + "The template." + sOff + " Changes you make here are copied into every new session.\n\n")
 	if os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") == "" {
 		if tok := readInstalledToken(); tok != "" {
 			os.Setenv("CLAUDE_CODE_OAUTH_TOKEN", tok)
@@ -138,6 +121,9 @@ func runTemplateSession(args []string) int {
 	}
 	for os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") == "" {
 		tok, err := templateLogin()
+		if errors.Is(err, errStopped) {
+			return 1
+		}
 		if err != nil {
 			fmt.Printf("\n\x1b[31m%v\x1b[0m\nLet's try again.\n\n", err)
 			time.Sleep(time.Second)
@@ -163,6 +149,37 @@ func runTemplateSession(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+var errStopped = errors.New("stopped")
+
+// runLogin is `rex-dispatch login`, run inside the template from the settings
+// tab: sign in to Claude (again), and save the token for every sandbox.
+func runLogin(args []string) int {
+	fmt.Print(bannerText())
+	if readInstalledToken() != "" {
+		fmt.Print("  You're signed in to Claude. Signing in again replaces the token every sandbox uses.\n\n")
+	}
+	for {
+		tok, err := templateLogin()
+		if errors.Is(err, errStopped) {
+			return 1
+		}
+		if err != nil {
+			fmt.Printf("\n\x1b[31m%v\x1b[0m\nLet's try again.\n\n", err)
+			time.Sleep(time.Second)
+			continue
+		}
+		if err := installToken(tok); err != nil {
+			fmt.Printf("\x1b[31mSaving the token: %v\x1b[0m\n", err)
+			time.Sleep(3 * time.Second)
+			return 1
+		}
+		_ = answerFirstRunLocal()
+		fmt.Print("\n  \x1b[32m✓ Signed in.\x1b[0m New sessions start signed in, and open ones get the new token.\n")
+		time.Sleep(2 * time.Second)
+		return 0
+	}
 }
 
 func readInstalledToken() string {
@@ -250,12 +267,15 @@ func templateLogin() (string, error) {
 		return "", err
 	}
 	fmt.Printf("  1. Open this link (⌘-click it) and sign in:\n\n     \x1b[4m%s\x1b[0m\n\n", link)
-	fmt.Print("  2. Paste the code it shows you here: ")
+	fmt.Print("  2. Paste the code it shows you here (or q to stop): ")
 	code, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {
 		return "", err
 	}
 	code = strings.TrimSpace(code)
+	if code == "q" || code == "Q" {
+		return "", errStopped
+	}
 	if code == "" {
 		return "", errors.New("no code entered")
 	}

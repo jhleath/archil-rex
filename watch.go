@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -89,6 +90,14 @@ func (b *Backend) watch(sock string, stop chan struct{}) {
 	// states holds each status record's state, keyed by block and record ID.
 	states := map[string]string{}
 	statusReqs := map[string]string{} // request id -> block id
+	viewReqs := map[string]string{}   // request id -> session id
+	destroyReqs := map[string]string{}
+	// checkEmpty asks whether a session still has any tabs.
+	checkEmpty := func(sid string) {
+		if sid != "" {
+			viewReqs[send("session.view", map[string]any{"session_id": sid})] = sid
+		}
+	}
 	update := func() {
 		summary := ""
 		for _, st := range states {
@@ -100,10 +109,9 @@ func (b *Backend) watch(sock string, stop chan struct{}) {
 		b.program = summary
 		b.mu.Unlock()
 		busy := summary == "working"
-		if b.template && holding && !busy {
-			// Claude finished a turn in the template: it may have changed
-			// something. Refresh the spares once things are quiet.
-			b.m.TemplateChanged(30 * time.Second)
+		if holding && !busy {
+			// Claude finished a turn: note what it did.
+			b.m.summarizeLater(b)
 		}
 		switch {
 		case busy && !holding:
@@ -157,6 +165,20 @@ func (b *Backend) watch(sock string, stop chan struct{}) {
 						askStatus(sid, s)
 					}
 				}
+			} else if sid, ok := viewReqs[id]; ok {
+				delete(viewReqs, id)
+				var v struct {
+					Windows []json.RawMessage `json:"windows"`
+				}
+				if _, failed := m["error"]; !failed && json.Unmarshal(m["payload"], &v) == nil && len(v.Windows) == 0 {
+					// Its last tab closed, as when Claude exits: close the
+					// session, which retires the sandbox.
+					log.Info("session has no tabs left; closing it", "session", sid)
+					destroyReqs[send("session.destroy", map[string]any{"session_id": sid})] = sid
+				}
+			} else if sid, ok := destroyReqs[id]; ok {
+				delete(destroyReqs, id)
+				go b.m.RemoveSession(sid)
 			} else if blockID, ok := statusReqs[id]; ok {
 				delete(statusReqs, id)
 				var p struct {
@@ -203,9 +225,10 @@ func (b *Backend) watch(sock string, stop chan struct{}) {
 				}
 				setRecord(e.Payload.BlockID, e.Payload.Payload.ID, state)
 				update()
-			case e.Type == "block_closed" || e.Type == "block_removed":
+			case strings.Contains(e.Type, "closed") || strings.Contains(e.Type, "removed"):
+				checkEmpty(ev.Payload.SessionID)
 				for k := range states {
-					if len(k) > len(e.Payload.BlockID) && k[:len(e.Payload.BlockID)] == e.Payload.BlockID {
+					if e.Payload.BlockID != "" && strings.HasPrefix(k, e.Payload.BlockID+"/") {
 						delete(states, k)
 					}
 				}

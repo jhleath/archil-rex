@@ -81,6 +81,8 @@ func (d *Dispatcher) serveControl(w http.ResponseWriter, r *http.Request) {
 		d.log.Warn("client handshake failed", "err", err)
 		return
 	}
+	d.addClient(c)
+	defer d.removeClient(c)
 	c.readLoop()
 }
 
@@ -304,6 +306,7 @@ func (c *ClientConn) handleRequest(m msg, raw []byte) {
 			return true
 		})
 	}
+	b.touch(c.ctx, isInput(method, p))
 	c.upstreamFor(b, nil).Send(id, method, raw)
 }
 
@@ -380,6 +383,7 @@ func (c *ClientConn) handleBootstrap(id string, m msg, p msg) {
 	}
 	var replies []chan msg
 	for b, ids := range groups {
+		b.touch(c.ctx, false)
 		u := c.upstreamFor(b, ids)
 		replies = append(replies, u.initReply)
 	}
@@ -526,8 +530,8 @@ func (c *ClientConn) onUpstreamEvent(u *Upstream, m msg) {
 }
 
 // withStartCommand makes the first terminal of a new session run command,
-// through a login shell, and leaves a shell behind when it exits. A terminal
-// that already has a command keeps it.
+// through a login shell, and close when it exits. A terminal that already
+// has a command keeps it.
 func withStartCommand(p msg, command string) (msg, bool) {
 	var windows []map[string]any
 	if json.Unmarshal(p["initial_windows"], &windows) != nil || len(windows) == 0 {
@@ -560,7 +564,10 @@ func withStartCommand(p msg, command string) (msg, bool) {
 	if _, has := opts["command"]; has {
 		return nil, false
 	}
-	opts["command"] = []string{"bash", "-lc", command + "; exec bash -l"}
+	opts["command"] = []string{"bash", "-lc", command}
+	// When it exits, close the tab. A session left without tabs is closed
+	// by the watcher, which retires its sandbox.
+	opts["exit"] = map[string]any{"on_completion": true}
 	blk["options"] = opts
 	out := msg{}
 	for k, v := range p {
