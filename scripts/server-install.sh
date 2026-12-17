@@ -2,6 +2,9 @@
 # Runs inside the rex-dispatch sandbox, as root: installs or updates
 # rex-dispatch and what it needs, and runs it as a sandbox service. Rex
 # reaches it at the usual Rex socket, so the host is just ssh://<sandbox>.
+#
+# Lines starting with "::step " name the step that is starting; install.sh
+# shows them as progress.
 set -eu
 
 repo=${REX_DISPATCH_REPO:-jhleath/archil-rex}
@@ -10,21 +13,22 @@ export DEBIAN_FRONTEND=noninteractive
 # Archil names the API key rex-dispatch makes after this machine.
 hostname "${REX_DISPATCH_SANDBOX:-rex-dispatch}" 2>/dev/null || true
 
-echo "  packages…"
+echo "::step Updating packages"
 apt-get update -qq
+echo "::step Installing Node.js, ssh and Python"
 apt-get install -y -qq curl ca-certificates openssh-client nodejs npm python3 >/dev/null
 
 # Sandboxes have the Archil disk client at /usr/local/bin/archil, so the CLI
 # goes in a place of its own.
-echo "  the Archil CLI…"
+echo "::step Installing the Archil CLI"
 npm install -g --silent --prefix /opt/archil-cli archil >/dev/null
 
-echo "  Rex…"
+echo "::step Installing Rex"
 curl -fsSL https://pkgs.superlogical.com/rex/install.sh -o /tmp/rex-install.sh
 sh /tmp/rex-install.sh --tarball --channel preview >/dev/null
 command -v rex >/dev/null || { echo "Installing Rex failed." >&2; exit 1; }
 
-echo "  rex-dispatch…"
+echo "::step Installing rex-dispatch"
 case "$(uname -m)" in
   x86_64|amd64) arch=amd64 ;;
   aarch64|arm64) arch=arm64 ;;
@@ -39,7 +43,7 @@ fi
 chmod 755 /usr/local/bin/rex-dispatch.new
 mv /usr/local/bin/rex-dispatch.new /usr/local/bin/rex-dispatch
 
-echo "  the service…"
+echo "::step Starting rex-dispatch"
 # Its sign-in and sandboxes stay in the region it was installed from.
 region_env=
 [ -n "${REX_DISPATCH_REGION:-}" ] && region_env="--env ARCHIL_REGION=$REX_DISPATCH_REGION"
@@ -50,4 +54,3 @@ archil-sandbox services create rex-dispatch --dir /root $region_env \
     -- /usr/local/bin/rex-dispatch -listen /root/.local/state/rex/run/server.sock \
        -address "ssh://${REX_DISPATCH_SANDBOX:-rex-dispatch}.archil" \
        -archil /opt/archil-cli/bin/archil >/dev/null
-echo "  rex-dispatch is running."
