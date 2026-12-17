@@ -92,7 +92,7 @@ func (d *Dispatcher) serveControl(w http.ResponseWriter, r *http.Request) {
 	stop := make(chan struct{})
 	defer close(stop)
 	c.live = keepalive(ws, stop, func() {
-		d.log.Debug("client answers pings", "client", string(c.lobbyID))
+		d.log.Info("client answers pings", "client", string(c.lobbyID))
 	})
 	c.readLoop()
 }

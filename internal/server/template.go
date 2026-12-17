@@ -102,7 +102,8 @@ func (d *Dispatcher) serveTemplateOpen(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), d.cfg.ConnectTimeout)
 	defer cancel()
 	start := time.Now()
-	if err := d.mgr.prov.Wake(ctx, d.mgr.prov.TemplateName()); err != nil {
+	// The template is usually paused: resume it without asking first.
+	if err := d.mgr.prov.Resume(ctx, d.mgr.prov.TemplateName()); err != nil {
 		d.mgr.templateOpen.Store(false)
 		d.mgr.refill()
 		writeJSON(w, map[string]any{"error": err.Error()})
