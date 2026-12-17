@@ -63,6 +63,10 @@ type loginFlow struct {
 	URL     string `json:"url,omitempty"`
 	Error   string `json:"error,omitempty"`
 	Forward bool   `json:"forward"` // the sign-in redirect is forwarded into the template
+	// CodeSent is set once a pasted code was typed into Claude; Output then
+	// shows what Claude printed, so a rejected code isn't silent.
+	CodeSent bool   `json:"code_sent"`
+	Output   string `json:"output,omitempty"`
 
 	cancel  context.CancelFunc
 	stdin   io.WriteCloser
@@ -216,10 +220,19 @@ func (s *Setup) serveCode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no sign-in is waiting for a code", http.StatusConflict)
 		return
 	}
-	if _, err := io.WriteString(flow.stdin, strings.TrimSpace(body.Code)+"\r"); err != nil {
+	// Claude treats a burst of input as a paste, which would swallow the
+	// Enter key. Type the code, pause, then press Enter.
+	if _, err := io.WriteString(flow.stdin, strings.TrimSpace(body.Code)); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	time.Sleep(500 * time.Millisecond)
+	if _, err := io.WriteString(flow.stdin, "\r"); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.setFlow(flow, func(f *loginFlow) { f.CodeSent = true })
+	s.d.log.Info("sign-in code sent to claude")
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -296,6 +309,7 @@ func (s *Setup) runLogin(ctx context.Context, flow *loginFlow) {
 	var out bytes.Buffer
 	found := make(chan string, 1)
 	token := make(chan string, 1)
+	rejected := make(chan string, 1)
 	go func() {
 		r := bufio.NewReader(pr)
 		buf := make([]byte, 32<<10)
@@ -314,6 +328,24 @@ func (s *Setup) runLogin(ctx context.Context, flow *loginFlow) {
 					if u := oauthURLPattern.FindString(text); u != "" {
 						sentURL = true
 						found <- u
+					}
+				}
+				s.mu.Lock()
+				if flow.CodeSent {
+					flow.Output = screenTail(text, 300)
+				}
+				s.mu.Unlock()
+				// A rejected code leaves Claude asking to start over with a new
+				// link, so end this attempt.
+				plain := strings.Join(strings.Fields(ansiPattern.ReplaceAllString(text, " ")), " ")
+				if i := strings.LastIndex(plain, "OAuth error:"); i >= 0 {
+					msg := plain[i:]
+					if j := strings.Index(msg, " Press Enter"); j >= 0 {
+						msg = msg[:j]
+					}
+					select {
+					case rejected <- msg:
+					default:
 					}
 				}
 				if t := tokenPattern.FindString(ansiPattern.ReplaceAllString(text, "")); t != "" {
@@ -344,12 +376,7 @@ func (s *Setup) runLogin(ctx context.Context, flow *loginFlow) {
 	tail := func() string {
 		mu.Lock()
 		defer mu.Unlock()
-		t := strings.TrimSpace(ansiPattern.ReplaceAllString(out.String(), " "))
-		t = strings.Join(strings.Fields(t), " ")
-		if len(t) > 400 {
-			t = t[len(t)-400:]
-		}
-		return t
+		return screenTail(out.String(), 400)
 	}
 
 	for {
@@ -396,6 +423,10 @@ func (s *Setup) runLogin(ctx context.Context, flow *loginFlow) {
 			}
 			s.setFlow(flow, func(f *loginFlow) { f.State = "done" })
 			s.d.log.Info("claude signed in; token installed in the template")
+			return
+		case m := <-rejected:
+			_ = cmd.Process.Kill()
+			fail(errors.New(m))
 			return
 		case err := <-exited:
 			// Give the reader a moment to see a token printed just before exit.
@@ -527,4 +558,14 @@ func (s *Setup) answerFirstRun(ctx context.Context, dest string) error {
 	out, _ := json.MarshalIndent(cfg, "", "  ")
 	_, err := s.sshRun(ctx, dest, "umask 077 && cat > ~/.claude.json.rex-dispatch && mv ~/.claude.json.rex-dispatch ~/.claude.json", out)
 	return err
+}
+
+// screenTail turns terminal output into the last n characters of plain text.
+func screenTail(text string, n int) string {
+	t := strings.TrimSpace(ansiPattern.ReplaceAllString(text, " "))
+	t = strings.Join(strings.Fields(t), " ")
+	if len(t) > n {
+		t = "…" + t[len(t)-n:]
+	}
+	return t
 }

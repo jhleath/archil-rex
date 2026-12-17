@@ -111,8 +111,9 @@ function renderClaude(st) {
     if (keep) return;
     body.innerHTML = `<div class="row"><a class="button primary" href="${esc(login.url)}" target="_blank" rel="noopener">Open Claude sign-in ↗</a>
         <button class="link" data-act="cancel">Cancel</button></div>
-      <div class="status"><span class="dot warn pulse"></span>Waiting for you to finish signing in…</div>
-      <details ${login.forward ? "" : "open"}><summary>Sign-in page showing a code?</summary>
+      <div class="status"><span class="dot warn pulse"></span>${login.code_sent ? "Code sent. Waiting for Claude…" : "Waiting for you to finish signing in…"}</div>
+      ${login.code_sent && login.output ? `<p class="muted" style="font-size:13px">Claude says: <code>${esc(login.output)}</code></p>` : ""}
+      <details ${login.forward && !login.code_sent ? "" : "open"}><summary>Sign-in page showing a code?</summary>
         <div class="row"><input id="code" placeholder="Paste the code here" autocomplete="off" value="${esc(codeDraft)}"><button data-act="code">Submit</button></div>
       </details>`;
     $("code").addEventListener("input", (e) => codeDraft = e.target.value);
@@ -125,7 +126,7 @@ function renderClaude(st) {
   } else {
     const err = login && login.state === "error" ? `<div class="error">${esc(login.error)}</div>` : "";
     const tplOK = st.template.status !== "missing";
-    body.innerHTML = `<div class="row"><button class="primary" data-act="login" ${tplOK ? "" : "disabled"}>Sign in to Claude</button></div>${err}
+    body.innerHTML = `<div class="row"><button class="primary" data-act="login" ${tplOK ? "" : "disabled"}>${login && login.state === "error" ? "Sign in again" : "Sign in to Claude"}</button></div>${err}
       ${tplOK ? "" : `<div class="error">Template <code>${esc(st.template.name)}</code> not found: ${esc(st.template.error)}</div>`}`;
   }
 }
