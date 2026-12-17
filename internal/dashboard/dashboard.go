@@ -6,6 +6,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jhleath/archil-rex/internal/api"
@@ -39,6 +40,7 @@ type tui struct {
 	leave        string // set by a key: what to open in this terminal
 	lastFrame    string
 	changed      chan struct{}
+	away         atomic.Bool // the terminal is lent to the template or a sign-in: draw nothing
 }
 
 func runTUI(client *api.Client) int {
@@ -50,6 +52,9 @@ func runTUI(client *api.Client) int {
 		fmt.Print("\x1b[?25l\x1b[2J")
 		t.lastFrame = ""
 		what := t.loop()
+		t.away.Store(true)
+		redrawMu.Lock() // let a redraw already under way finish before the terminal is lent out
+		redrawMu.Unlock()
 		if rawErr == nil {
 			_ = term.Restore(t.fd, raw)
 		}
@@ -65,6 +70,7 @@ func runTUI(client *api.Client) int {
 		} else {
 			openTemplate(client, what)
 		}
+		t.away.Store(false)
 		t.refresh()
 	}
 }
@@ -106,6 +112,9 @@ var redrawMu sync.Mutex
 func (t *tui) redraw() {
 	redrawMu.Lock()
 	defer redrawMu.Unlock()
+	if t.away.Load() {
+		return
+	}
 	w, h, err := term.GetSize(t.fd)
 	if err != nil || w < 20 || h < 5 {
 		w, h = 100, 30
