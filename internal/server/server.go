@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jhleath/archil-rex/internal/report"
 	"log/slog"
 	"net"
 	"net/http"
@@ -40,6 +41,8 @@ type Config struct {
 	TemplateImage    string // the image new templates start from; "" installs everything instead
 	SessionCommand   string
 	Dashboard        bool
+	ReportURL        string       // where ^R sends problem reports; "" turns them off
+	LogRing          *report.Ring // the recent log, for reports
 }
 
 type Dispatcher struct {

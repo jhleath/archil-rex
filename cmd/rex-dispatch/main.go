@@ -15,8 +15,13 @@ import (
 	"github.com/jhleath/archil-rex/internal/archil"
 	"github.com/jhleath/archil-rex/internal/dashboard"
 	"github.com/jhleath/archil-rex/internal/helper"
+	"github.com/jhleath/archil-rex/internal/report"
 	"github.com/jhleath/archil-rex/internal/server"
 )
+
+// defaultReportURL is where problem reports go unless -report-url says
+// otherwise. Set when the reports server is up.
+const defaultReportURL = ""
 
 func main() {
 	if len(os.Args) > 1 {
@@ -27,6 +32,11 @@ func main() {
 			os.Exit(helper.RunTemplateSession(os.Args[2:]))
 		case "login": // in the template: sign in to Claude
 			os.Exit(helper.RunLogin(os.Args[2:]))
+		case "report-server": // receives problem reports
+			os.Exit(report.RunServer(os.Args[2:]))
+		case "version":
+			fmt.Println("rex-dispatch", report.Version())
+			os.Exit(0)
 		}
 	}
 
@@ -50,6 +60,7 @@ func main() {
 	flag.StringVar(&cfg.TemplateImage, "template-image", "ghcr.io/jhleath/archil-rex-template:latest", "the image a new template starts from, with Rex and Claude Code installed (empty to install them in a plain sandbox)")
 	flag.StringVar(&cfg.SessionCommand, "session-command", "claude", "command a new session starts with, through a login shell (empty for a plain shell)")
 	flag.BoolVar(&cfg.Dashboard, "dashboard", true, "list the rex-dispatch dashboard session")
+	flag.StringVar(&cfg.ReportURL, "report-url", defaultReportURL, "where the dashboard's ^R sends problem reports (empty turns reports off)")
 	flag.StringVar(&a.CLI, "archil", "archil", "Archil CLI")
 	flag.StringVar(&a.Profile, "archil-profile", "", "Archil profile to use (default: the CLI's current profile)")
 	flag.StringVar(&a.Template, "template", "rex-dispatch-template", "sandbox that new sessions' sandboxes are forked from")
@@ -77,7 +88,8 @@ func main() {
 	if os.Getenv("REX_DISPATCH_DEBUG") != "" {
 		level.Set(slog.LevelDebug)
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	cfg.LogRing = report.NewRing(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}), 300)
+	log := slog.New(cfg.LogRing)
 	usr1 := make(chan os.Signal, 1)
 	signal.Notify(usr1, syscall.SIGUSR1)
 	go func() {

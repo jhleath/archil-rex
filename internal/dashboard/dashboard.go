@@ -38,6 +38,8 @@ type tui struct {
 	view         string // "" for sandboxes, or "settings"
 	confirm      string // backend awaiting a yes to delete, or "signout"
 	leave        string // set by a key: what to open in this terminal
+	reporting    bool   // the search box is taking a problem report
+	report       string
 	lastFrame    string
 	changed      chan struct{}
 	away         atomic.Bool // the terminal is lent to the template or a sign-in: draw nothing
@@ -178,6 +180,32 @@ func (t *tui) handle(k string) {
 		}
 		return
 	}
+	if t.reporting {
+		switch k {
+		case "esc":
+			t.reporting, t.report = false, ""
+		case "enter":
+			if strings.TrimSpace(t.report) != "" {
+				t.sendReport(strings.TrimSpace(t.report))
+				t.reporting, t.report = false, ""
+			}
+		case "backspace":
+			if r := []rune(t.report); len(r) > 0 {
+				t.report = string(r[:len(r)-1])
+			}
+		case "ctrl+u":
+			t.report = ""
+		default:
+			if len([]rune(k)) == 1 && k >= " " {
+				t.report += k
+			}
+		}
+		return
+	}
+	if k == "ctrl+r" && t.setupStep() == 0 && t.st != nil && t.st.Options.Reports {
+		t.reporting, t.view = true, ""
+		return
+	}
 	if k == "tab" {
 		switch {
 		case t.view == "":
@@ -308,6 +336,26 @@ func (t *tui) start() {
 	t.refresh()
 }
 
+// sendReport sends a problem report in the background. Callers hold t.mu.
+func (t *tui) sendReport(text string) {
+	t.say("Sending your report…")
+	go func() {
+		var res struct {
+			ID string `json:"id"`
+		}
+		err := t.client.Post(api.ReportPath, api.Report{Text: text}, &res)
+		t.mu.Lock()
+		if err != nil {
+			t.say(sRed + "Couldn't send the report: " + err.Error() + sOff)
+		} else {
+			t.say(sGreen + "Sent, thank you! Your report is " + res.ID + "." + sOff)
+		}
+		t.mu.Unlock()
+		t.refresh()
+	}()
+	t.refresh()
+}
+
 // post sends a settings change in the background. Callers hold t.mu.
 func (t *tui) post(path string, body any, done string) {
 	go func() {
@@ -412,6 +460,8 @@ func (t *tui) frame(w, h int) string {
 		switch {
 		case t.confirm == "signout":
 			foot = sYellow + " Sign out? New sandboxes won't be signed in to Claude. Press y to sign out, anything else to stay." + sOff
+		case t.reporting:
+			foot = sDim + " enter send  esc cancel" + sOff
 		case t.message != "" && time.Since(t.msgAt) < 6*time.Second:
 			foot = " " + t.message
 		}
@@ -448,7 +498,14 @@ func (t *tui) frame(w, h int) string {
 	add(" " + sDim + "╭" + strings.Repeat("─", bw-2) + "╮" + sOff)
 	prompt := sCyan + " ❯ " + sOff
 	var text string
-	if t.query == "" {
+	if t.reporting {
+		prompt = sYellow + " ! " + sOff
+		if t.report == "" {
+			text = prompt + sRev + " " + sOff + sDim + " What went wrong? Enter sends it to the rex-dispatch maintainers." + sOff
+		} else {
+			text = prompt + sBold + t.report + sOff + sRev + " " + sOff + "  " + sDim + "enter sends · esc cancels" + sOff
+		}
+	} else if t.query == "" {
 		text = prompt + sRev + " " + sOff + sDim + " What are you working on? Type to find a session, open or archived." + sOff
 	} else {
 		hint := "enter picks it up · ^N starts a new session with this"
@@ -459,6 +516,10 @@ func (t *tui) frame(w, h int) string {
 	}
 	add(" " + sDim + "│" + sOff + pad(text, bw-2) + sDim + "│" + sOff)
 	add(" " + sDim + "╰" + strings.Repeat("─", bw-2) + "╯" + sOff)
+	if t.reporting {
+		add(sDim + "  Sent with it: rex-dispatch's version and settings, which sandboxes are running or paused," + sOff)
+		add(sDim + "  and its recent log. Never session names, prompts, what Claude wrote, or email addresses." + sOff)
+	}
 	add("")
 
 	// Columns: marker, session, title (flexible), sandbox, machine, claude, when.
@@ -582,7 +643,11 @@ func (t *tui) frame(w, h int) string {
 		} else {
 			keys = append(keys, "^O all")
 		}
-		keys = append(keys, "^T template", "tab settings")
+		keys = append(keys, "^T template")
+		if t.st != nil && t.st.Options.Reports {
+			keys = append(keys, "^R report a problem")
+		}
+		keys = append(keys, "tab settings")
 		keys = fitKeys(keys, w-1)
 		foot = sDim + " " + strings.Join(keys, "  ")
 		foot += sOff
@@ -630,7 +695,7 @@ func (t *tui) animate() {
 
 // fitKeys drops key hints, least needed first, until they fit in w columns.
 func fitKeys(keys []string, w int) []string {
-	optional := []string{"^S summarize", "^T template", "^O all", "^O hide archived", "^N new"}
+	optional := []string{"^S summarize", "^R report a problem", "^T template", "^O all", "^O hide archived", "^N new"}
 	width := func() int { return len([]rune(strings.Join(keys, "  "))) }
 	for width() > w && len(keys) > 2 {
 		dropped := false

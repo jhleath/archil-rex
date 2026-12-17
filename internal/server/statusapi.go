@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/jhleath/archil-rex/internal/api"
+	"github.com/jhleath/archil-rex/internal/report"
 )
 
 // serveBackendAction handles POST /api/backends/{name}/{action} on the
@@ -70,7 +72,7 @@ func (d *Dispatcher) serveStatus(w http.ResponseWriter, r *http.Request) {
 		Setup:    d.onb.view(),
 		Options: api.Options{
 			Spares: d.mgr.SpareCount(), OnClose: d.cfg.OnClose, KeepAwake: d.cfg.KeepAwake,
-			Archil: d.mgr.prov.Command(), StateDir: d.cfg.StateDir,
+			Archil: d.mgr.prov.Command(), StateDir: d.cfg.StateDir, Reports: d.cfg.ReportURL != "",
 		},
 	}
 	st.Template.Name = d.mgr.prov.Template
@@ -86,6 +88,7 @@ func (d *Dispatcher) statusHandler() http.Handler {
 	mux.HandleFunc("GET "+api.StatusPath, d.serveStatus)
 	mux.HandleFunc("POST "+api.LogoutPath, d.claude.serveLogout)
 	mux.HandleFunc("POST "+api.TemplateOpenPath, d.serveTemplateOpen)
+	mux.HandleFunc("POST "+api.ReportPath, d.serveReport)
 	mux.HandleFunc("POST "+api.TemplateClosedPath, func(w http.ResponseWriter, r *http.Request) {
 		go d.templateClosed()
 		writeJSON(w, map[string]any{})
@@ -113,4 +116,50 @@ func (d *Dispatcher) serveStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"name": name})
+}
+
+// serveReport sends a problem report, with what rex-dispatch knows about its
+// own state, to the reports server.
+func (d *Dispatcher) serveReport(w http.ResponseWriter, r *http.Request) {
+	var in api.Report
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Text == "" {
+		writeJSON(w, map[string]any{"error": "say what went wrong"})
+		return
+	}
+	rep := &report.Report{
+		ID:       report.NewID(),
+		Text:     in.Text,
+		Version:  report.Version(),
+		Platform: report.Platform(),
+		Uptime:   report.Uptime(),
+		Settings: map[string]any{
+			"spares": d.mgr.SpareCount(), "on_close": d.cfg.OnClose, "keep_awake": d.cfg.KeepAwake,
+			"idle_pause": d.cfg.IdlePause.String(), "template_image": d.cfg.TemplateImage,
+			"region": os.Getenv("ARCHIL_REGION"), "clients": d.clientCount(),
+		},
+	}
+	rep.Template, _ = d.templateStatus()
+	for _, b := range d.mgr.Snapshot() {
+		rep.Backends = append(rep.Backends, report.Backend{
+			Name: b.Name, Machine: b.Machine, Sessions: len(b.Sessions), Spare: b.Spare, Archived: b.Archived,
+		})
+	}
+	if d.cfg.LogRing != nil {
+		rep.Log = d.cfg.LogRing.Lines()
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	id, err := report.Send(ctx, d.cfg.ReportURL, rep)
+	if err != nil {
+		writeJSON(w, map[string]any{"error": err.Error()})
+		return
+	}
+	d.log.Info("sent a problem report", "id", id)
+	writeJSON(w, map[string]any{"id": id})
+}
+
+func (d *Dispatcher) clientCount() int {
+	d.clientsMu.Lock()
+	defer d.clientsMu.Unlock()
+	return len(d.clients)
 }

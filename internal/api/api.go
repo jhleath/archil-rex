@@ -29,6 +29,7 @@ const (
 	TemplateRetryPath  = "/api/template/retry"           // build the template again
 	BackendPath        = "/api/backends/{name}/{action}" // archive, restore, fork, delete, summarize, show
 	StartPath          = "/api/start"                    // POST Start: a new session for a prompt
+	ReportPath         = "/api/report"                   // POST Report: send a problem report; returns {id}
 )
 
 // BackendActionPath is BackendPath for one backend and action.
@@ -64,6 +65,7 @@ type Options struct {
 	KeepAwake bool     `json:"keep_awake"`
 	Archil    []string `json:"archil"` // the Archil CLI command, with its profile
 	StateDir  string   `json:"state_dir"`
+	Reports   bool     `json:"reports"` // ^R can send problem reports
 }
 
 // Setup is how far first-run setup has come.
@@ -207,6 +209,11 @@ type Step struct {
 }
 
 // Start asks for a new session whose Claude starts on Prompt.
+// Report is a problem report, as the person wrote it.
+type Report struct {
+	Text string `json:"text"`
+}
+
 type Start struct {
 	Prompt string `json:"prompt"`
 }
