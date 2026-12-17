@@ -37,6 +37,7 @@ type Config struct {
 	KeepAwake        bool
 	IdlePause        time.Duration
 	Address          string // what people enter in Rex's Add Host… (default: Listen)
+	TemplateImage    string // the image new templates start from; "" installs everything instead
 	SessionCommand   string
 	Dashboard        bool
 }

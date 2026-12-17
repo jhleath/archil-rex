@@ -3,8 +3,10 @@ package dashboard
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jhleath/archil-rex/internal/banner"
+	"github.com/jhleath/archil-rex/internal/progress"
 )
 
 // setupStep is the first-run step to do next: 1 sign in to Archil, 2 build
@@ -55,7 +57,7 @@ func (t *tui) setupLines(step, w int) []string {
 	}
 	st := t.st
 	item(1, "Sign in to Archil", "rex-dispatch makes a sandbox for each session with your Archil account. Signing in opens a link where you approve it; nothing to copy.", "press enter")
-	tmplDetail := "A sandbox with Rex and Claude Code installed, which every session is a copy of. Building it takes a few minutes, and starts by itself."
+	tmplDetail := "A sandbox with Rex and Claude Code installed, which every session is a copy of. Building it takes about a minute, and starts by itself."
 	action := ""
 	if step == 2 {
 		switch st.Setup.Template {
@@ -67,10 +69,28 @@ func (t *tui) setupLines(step, w int) []string {
 		}
 	}
 	item(2, "Build the template", tmplDetail, action)
-	if step == 2 && len(st.Setup.Log) > 0 {
+	if step == 2 && len(st.Setup.Steps) > 0 {
 		out = out[:len(out)-1]
-		for _, l := range st.Setup.Log {
-			add("     " + sDim + "│ " + oneLine(l) + sOff)
+		for i, s := range st.Setup.Steps {
+			switch {
+			case s.Failed:
+				add("     " + sRed + "✗ " + s.Label + sOff)
+			case s.Took > 0:
+				add("     " + sGreen + "✓" + sOff + " " + s.Label + " " + sDim + progress.Elapsed(s.Took) + sOff)
+			default:
+				add("     " + sCyan + progress.Frame(int(time.Now().UnixMilli()/100)) + sOff + " " + s.Label + " " +
+					sDim + progress.Elapsed(time.Since(s.Started)) + sOff)
+			}
+			// What the step in progress is printing, under it.
+			if i == len(st.Setup.Steps)-1 && s.Took == 0 {
+				log := st.Setup.Log
+				if len(log) > 3 {
+					log = log[len(log)-3:]
+				}
+				for _, l := range log {
+					add("       " + sDim + "│ " + oneLine(l) + sOff)
+				}
+			}
 		}
 		add("")
 	}

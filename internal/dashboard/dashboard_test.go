@@ -33,3 +33,27 @@ func TestWrap(t *testing.T) {
 		t.Errorf("long word: %q", got)
 	}
 }
+
+func TestFindBySentence(t *testing.T) {
+	sessions := map[string]string{
+		"perf":     "General performance slowdown why is everything slow",
+		"checkout": "Local code checkout availability can you check out the repo",
+		"auth":     "Fix flaky authentication tests",
+	}
+	for q, want := range map[string]string{
+		"the thing where I was fixing the auth tests": "auth",
+		"checking out code":                          "checkout",
+		"why was it so slow":                         "perf",
+	} {
+		words := queryWords(q)
+		best, bestN := "", 0
+		for name, text := range sessions {
+			if n := matchScore(text, words); n > bestN {
+				best, bestN = name, n
+			}
+		}
+		if best != want {
+			t.Errorf("%q found %q (words %v), want %q", q, best, words, want)
+		}
+	}
+}

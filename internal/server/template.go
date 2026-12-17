@@ -94,16 +94,22 @@ func (d *Dispatcher) installHelper(ctx context.Context) error {
 // serveTemplateOpen wakes the template and makes sure the helper is in it,
 // then tells the dashboard where to ssh.
 func (d *Dispatcher) serveTemplateOpen(w http.ResponseWriter, r *http.Request) {
+	// Spares are copies of the template as it was: once it's open they may
+	// be out of date, so a session started meanwhile is copied from the
+	// template as it is then. Spares come back once it's closed.
 	d.mgr.templateOpen.Store(true)
+	d.mgr.RecycleSpares()
 	ctx, cancel := context.WithTimeout(r.Context(), d.cfg.ConnectTimeout)
 	defer cancel()
 	if err := d.mgr.prov.Wake(ctx, d.mgr.prov.TemplateName()); err != nil {
 		d.mgr.templateOpen.Store(false)
+		d.mgr.refill()
 		writeJSON(w, map[string]any{"error": err.Error()})
 		return
 	}
 	if err := d.installHelper(ctx); err != nil {
 		d.mgr.templateOpen.Store(false)
+		d.mgr.refill()
 		writeJSON(w, map[string]any{"error": err.Error()})
 		return
 	}

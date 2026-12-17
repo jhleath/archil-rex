@@ -4,24 +4,31 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 	"time"
 
 	"github.com/jhleath/archil-rex/internal/api"
 )
 
-// rows returns the sessions to show, in order: active ones, newest first,
-// then archived ones, most recently archived first.
+// rows returns the sessions to show. Without a search: open ones, newest
+// first, then (if shown) archived ones, most recently archived first. With
+// one: every session that matches, best match first.
 func (t *tui) rows() []api.Backend {
 	if t.st == nil {
 		return nil
 	}
-	q := strings.ToLower(strings.TrimSpace(t.query))
-	var active, archived []api.Backend
+	words := queryWords(t.query)
+	var active, archived, found []api.Backend
+	score := map[string]int{}
 	for _, b := range t.st.Backends {
 		if b.Template || b.Spare || !b.Ready {
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(searchText(b)), q) {
+		if len(words) > 0 {
+			if n := matchScore(searchText(b), words); n > 0 {
+				score[b.Name] = n
+				found = append(found, b)
+			}
 			continue
 		}
 		if b.Archived {
@@ -30,11 +37,70 @@ func (t *tui) rows() []api.Backend {
 			active = append(active, b)
 		}
 	}
+	if len(words) > 0 {
+		sort.SliceStable(found, func(i, j int) bool {
+			if score[found[i].Name] != score[found[j].Name] {
+				return score[found[i].Name] > score[found[j].Name]
+			}
+			return lastUsed(found[i]).After(lastUsed(found[j]))
+		})
+		return found
+	}
 	sort.SliceStable(active, func(i, j int) bool { return active[i].CreatedAt.After(active[j].CreatedAt) })
+	if !t.showArchived {
+		return active
+	}
 	sort.SliceStable(archived, func(i, j int) bool {
 		return archivedAt(archived[i]).After(archivedAt(archived[j]))
 	})
 	return append(active, archived...)
+}
+
+// stopWords don't help find a session.
+var stopWords = map[string]bool{"the": true, "and": true, "was": true, "were": true, "with": true, "that": true,
+	"this": true, "for": true, "from": true, "what": true, "where": true, "when": true, "thing": true, "about": true,
+	"working": true, "doing": true, "some": true, "into": true, "had": true, "have": true, "you": true, "our": true}
+
+// queryWords are the words of a search worth matching: "the thing where I
+// was fixing the auth tests" looks for fixing, auth and tests.
+func queryWords(q string) []string {
+	var out []string
+	for _, w := range strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if len(w) >= 3 && !stopWords[w] {
+			out = append(out, w)
+		}
+	}
+	if len(out) == 0 && strings.TrimSpace(q) != "" {
+		out = []string{strings.ToLower(strings.TrimSpace(q))}
+	}
+	return out
+}
+
+// matchScore counts the words found in text, matching word starts, so
+// "checkout" finds "checked out" no better than it should, and "auth" finds
+// "authentication".
+func matchScore(text string, words []string) int {
+	text = strings.ToLower(text)
+	n := 0
+	for _, w := range words {
+		stem := w
+		if len(stem) > 5 {
+			stem = stem[:len(stem)-2] // fixing ~ fixes, tests ~ testing
+		}
+		if strings.Contains(text, stem) {
+			n++
+		}
+	}
+	return n
+}
+
+func lastUsed(b api.Backend) time.Time {
+	if b.Archived {
+		return archivedAt(b)
+	}
+	return b.CreatedAt
 }
 
 func archivedAt(b api.Backend) time.Time {

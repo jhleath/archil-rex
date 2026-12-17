@@ -11,6 +11,7 @@ name=${REX_DISPATCH_SANDBOX:-rex-dispatch}
 repo=${REX_DISPATCH_REPO:-jhleath/archil-rex}
 ref=${REX_DISPATCH_REF:-main}
 idle=${REX_DISPATCH_IDLE_SECONDS:-1800}
+image=${REX_DISPATCH_IMAGE-ghcr.io/${repo%%/*}/archil-rex-dispatcher:latest}
 host="ssh://$name.archil"
 log=$(mktemp "${TMPDIR:-/tmp}/rex-dispatch-install.XXXXXX")
 started=$(date +%s)
@@ -98,14 +99,24 @@ ok "Signed in to Archil${account:+ as $account}" "${region:-default region}"
 
 # ── The sandbox ──────────────────────────────────────────────────────────
 
+# From the image, everything rex-dispatch needs is in the sandbox already.
+# Without it (or if it can't be pulled) server-install.sh installs it all.
+create_sandbox() {
+  set -- archil sandbox create "$name" --vcpu-count 1 --mem-size-mib 2048 --idle-ttl-seconds "$idle" -o json
+  if [ -n "$image" ] && "$@" --base-image "$image"; then
+    return
+  fi
+  archil sandbox delete "$name" >/dev/null 2>&1 || true
+  "$@"
+}
+
 status=$(archil sandbox get "$name" -o json 2>/dev/null | sed -n 's/.*"status": *"\([a-z]*\)".*/\1/p' | head -n 1)
 case "$status" in
   "")
     # While Rex is connected, the connection keeps it running. Once nothing
     # is connected for $idle seconds it pauses, like your sessions' sandboxes;
     # the next time Rex connects resumes it in a few seconds.
-    step "Creating the sandbox $name" \
-      archil sandbox create "$name" --vcpu-count 1 --mem-size-mib 2048 --idle-ttl-seconds "$idle" -o json ;;
+    step "Creating the sandbox $name" create_sandbox ;;
   paused | pausing) step "Waking the sandbox $name" archil sandbox resume "$name" -o json ;;
   stopped | stopping) step "Starting the sandbox $name" archil sandbox start "$name" --yes -o json ;;
   *) ok "Found the sandbox $name" "updating it" ;;

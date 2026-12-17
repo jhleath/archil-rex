@@ -13,20 +13,27 @@ export DEBIAN_FRONTEND=noninteractive
 # Archil names the API key rex-dispatch makes after this machine.
 hostname "${REX_DISPATCH_SANDBOX:-rex-dispatch}" 2>/dev/null || true
 
-echo "::step Updating packages"
-apt-get update -qq
-echo "::step Installing Node.js, ssh and Python"
-apt-get install -y -qq curl ca-certificates openssh-client nodejs npm python3 >/dev/null
+# From the dispatcher image (images/dispatcher) all of this is there already.
+if ! command -v node >/dev/null || ! command -v python3 >/dev/null || ! command -v ssh >/dev/null; then
+  echo "::step Updating packages"
+  apt-get update -qq
+  echo "::step Installing Node.js, ssh and Python"
+  apt-get install -y -qq curl ca-certificates openssh-client nodejs npm python3 >/dev/null
+fi
 
 # Sandboxes have the Archil disk client at /usr/local/bin/archil, so the CLI
 # goes in a place of its own.
-echo "::step Installing the Archil CLI"
-npm install -g --silent --prefix /opt/archil-cli archil >/dev/null
+if [ ! -x /opt/archil-cli/bin/archil ]; then
+  echo "::step Installing the Archil CLI"
+  npm install -g --silent --prefix /opt/archil-cli archil >/dev/null
+fi
 
-echo "::step Installing Rex"
-curl -fsSL https://pkgs.superlogical.com/rex/install.sh -o /tmp/rex-install.sh
-sh /tmp/rex-install.sh --tarball --channel preview >/dev/null
-command -v rex >/dev/null || { echo "Installing Rex failed." >&2; exit 1; }
+if ! command -v rex >/dev/null; then
+  echo "::step Installing Rex"
+  curl -fsSL https://pkgs.superlogical.com/rex/install.sh -o /tmp/rex-install.sh
+  sh /tmp/rex-install.sh --tarball --channel preview >/dev/null
+  command -v rex >/dev/null || { echo "Installing Rex failed." >&2; exit 1; }
+fi
 
 echo "::step Installing rex-dispatch"
 case "$(uname -m)" in

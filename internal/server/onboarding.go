@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,25 +13,27 @@ import (
 	"github.com/jhleath/archil-rex/internal/archil"
 )
 
-// templateInstall runs in a new template, as root.
+// templateInstall runs in a new template, as root. From the template image
+// (images/template) everything is installed already, and it only starts Rex.
 const templateInstall = `set -e
 export DEBIAN_FRONTEND=noninteractive
-echo "Installing packages…"
-apt-get update -qq
-apt-get install -y -qq curl ca-certificates git openssh-server sudo python3 >/dev/null
-echo "Installing Rex…"
-curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --tarball --channel preview
-echo "Installing Claude Code…"
-curl -fsSL https://claude.ai/install.sh | bash
-for f in /root/.bashrc /root/.profile; do
-  grep -q "local/bin" "$f" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$f"
-done
-echo "Starting the Rex server as a service…"
+if ! command -v rex >/dev/null || [ ! -x /root/.local/bin/claude ]; then
+  echo "::step Installing packages"
+  apt-get update -qq
+  apt-get install -y -qq curl ca-certificates git openssh-server sudo python3 >/dev/null
+  echo "::step Installing Rex"
+  curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --tarball --channel preview
+  echo "::step Installing Claude Code"
+  curl -fsSL https://claude.ai/install.sh | bash
+  for f in /root/.bashrc /root/.profile; do
+    grep -q "local/bin" "$f" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$f"
+  done
+fi
+echo "::step Starting Rex"
 archil-sandbox services create rex --dir /root \
   --env HOME=/root --env USER=root --env SHELL=/bin/bash --env LANG=C.UTF-8 \
   --env PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   -- /usr/local/bin/rex server run >/dev/null
-echo "Installed."
 `
 
 type onboarding struct {
@@ -38,15 +41,37 @@ type onboarding struct {
 	archil   bool   // signed in to Archil
 	template string // "", missing, building, ready, failed
 	log      []string
+	steps    []api.Step
 	err      string
 }
 
 func (o *onboarding) logf(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	if label, ok := strings.CutPrefix(line, "::step "); ok {
+		o.step(label)
+		return
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.log = append(o.log, fmt.Sprintf(format, args...))
+	o.log = append(o.log, line)
 	if len(o.log) > 200 {
 		o.log = o.log[len(o.log)-200:]
+	}
+}
+
+// step starts a step of the build, finishing the one before.
+func (o *onboarding) step(label string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.endStepLocked(false)
+	o.steps = append(o.steps, api.Step{Label: label, Started: time.Now()})
+	o.log = nil
+}
+
+func (o *onboarding) endStepLocked(failed bool) {
+	if n := len(o.steps); n > 0 && o.steps[n-1].Took == 0 {
+		o.steps[n-1].Took = max(time.Since(o.steps[n-1].Started), time.Millisecond)
+		o.steps[n-1].Failed = failed
 	}
 }
 
@@ -57,7 +82,8 @@ func (o *onboarding) view() api.Setup {
 	if len(tail) > 12 {
 		tail = tail[len(tail)-12:]
 	}
-	return api.Setup{Archil: o.archil, Template: o.template, Log: append([]string(nil), tail...), Error: o.err}
+	return api.Setup{Archil: o.archil, Template: o.template, Log: append([]string(nil), tail...), Error: o.err,
+		Steps: append([]api.Step(nil), o.steps...)}
 }
 
 // check looks at where setup stands, and starts building the template when
@@ -100,7 +126,7 @@ func (d *Dispatcher) check(ctx context.Context) bool {
 	if !failed {
 		o.template = "building"
 		o.err = ""
-		o.log = nil
+		o.log, o.steps = nil, nil
 	}
 	o.mu.Unlock()
 	if !failed {
@@ -117,15 +143,26 @@ func (d *Dispatcher) buildTemplate(a *archil.Client) {
 	fail := func(err error) {
 		d.log.Error("building the template", "err", err)
 		o.mu.Lock()
+		o.endStepLocked(true)
 		o.template, o.err = "failed", err.Error()
 		o.mu.Unlock()
 	}
-	start := time.Now()
-	o.logf("Creating the sandbox %s…", a.Template)
-	if _, err := a.Run(ctx, "sandbox", "create", a.Template, "--vcpu-count", "4", "--mem-size-mib", "8192",
-		"--idle-ttl-seconds", "1800", "-o", "json"); err != nil {
-		fail(err)
-		return
+	o.step("Creating the sandbox " + a.Template)
+	create := []string{"sandbox", "create", a.Template, "--vcpu-count", "4", "--mem-size-mib", "8192",
+		"--idle-ttl-seconds", "1800", "-o", "json"}
+	var err error
+	if img := d.cfg.TemplateImage; img != "" {
+		if _, err = a.Run(ctx, append(create, "--base-image", img)...); err != nil {
+			// Installing everything takes minutes longer, but works anywhere.
+			d.log.Warn("starting the template from its image; installing instead", "image", img, "err", err)
+			_ = a.Delete(ctx, a.Template)
+		}
+	}
+	if d.cfg.TemplateImage == "" || err != nil {
+		if _, err := a.Run(ctx, create...); err != nil {
+			fail(err)
+			return
+		}
 	}
 	// A half-made template would pass for a finished one next time.
 	discard := func(err error) {
@@ -138,7 +175,7 @@ func (d *Dispatcher) buildTemplate(a *archil.Client) {
 		discard(fmt.Errorf("installing in the template: %w", err))
 		return
 	}
-	o.logf("Checking that Rex answers…")
+	o.step("Checking that Rex answers")
 	t := d.mgr.Template()
 	if _, err := t.Acquire(ctx); err != nil {
 		discard(fmt.Errorf("reaching Rex in the template: %w", err))
@@ -148,12 +185,12 @@ func (d *Dispatcher) buildTemplate(a *archil.Client) {
 	t.stopForward()
 	// Forks of a paused sandbox take seconds; forking a running one makes
 	// Archil pause it first, which takes much longer.
-	o.logf("Pausing the template, so copies of it are quick…")
+	o.step("Pausing it, so copies are quick")
 	if err := a.Pause(ctx, a.Template); err != nil {
 		d.log.Warn("pausing the template", "err", err)
 	}
-	o.logf("The template is ready (%s).", time.Since(start).Round(time.Second))
 	o.mu.Lock()
+	o.endStepLocked(false)
 	o.template = "ready"
 	o.mu.Unlock()
 	d.mgr.SetReady()

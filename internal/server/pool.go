@@ -521,6 +521,10 @@ func (m *Manager) RunPool(ctx context.Context) {
 		m.mu.Lock()
 		spares := 0
 		want := m.cfg.Spares
+		if m.templateOpen.Load() {
+			// A spare forked now could miss changes still being made.
+			want = 0
+		}
 		var extra []*Backend
 		for _, name := range m.order {
 			if b := m.backends[name]; b.Spare {

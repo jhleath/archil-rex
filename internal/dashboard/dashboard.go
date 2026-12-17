@@ -30,14 +30,15 @@ type tui struct {
 	message string
 	msgAt   time.Time
 
-	selected  string // backend name
-	query     string
-	searching bool
-	view      string // "" for sandboxes, or "settings"
-	confirm   string // backend awaiting a yes to delete, or "signout"
-	leave     string // set by a key: what to open in this terminal
-	lastFrame string
-	changed   chan struct{}
+	selected     string // backend name
+	query        string
+	searching    bool
+	showArchived bool
+	view         string // "" for sandboxes, or "settings"
+	confirm      string // backend awaiting a yes to delete, or "signout"
+	leave        string // set by a key: what to open in this terminal
+	lastFrame    string
+	changed      chan struct{}
 }
 
 func runTUI(client *api.Client) int {
@@ -76,6 +77,7 @@ func (t *tui) refresh() {
 }
 
 func (t *tui) fetchLoop() {
+	go t.animate()
 	tick := time.NewTicker(2 * time.Second)
 	for {
 		st, err := t.fetch()
@@ -220,7 +222,14 @@ func (t *tui) handle(k string) {
 		case "esc":
 			t.searching, t.query = false, ""
 		case "enter":
+			// Pick up the best match where it left off.
 			t.searching = false
+			if sel != nil && sel.Archived {
+				t.act(sel.Name, "restore", "Reopening")
+				t.query = ""
+			} else if sel != nil {
+				t.say("That session is open in Rex: switch to " + sessionLabel(*sel) + " there.")
+			}
 		case "backspace":
 			if r := []rune(t.query); len(r) > 0 {
 				t.query = string(r[:len(r)-1])
@@ -245,6 +254,8 @@ func (t *tui) handle(k string) {
 		t.searching = true
 	case "esc":
 		t.query = ""
+	case "h":
+		t.showArchived = !t.showArchived
 	case "t", "T":
 		t.leave = "template"
 	case "a":
@@ -306,7 +317,7 @@ func (t *tui) act(name, action, doing string) {
 		} else {
 			t.say(map[string]string{
 				"archive":   "Archived " + name + ". It's paused and hidden from Rex; press r to restore it.",
-				"restore":   "Restored " + name + ". It's back in Rex.",
+				"restore":   "Reopened " + name + ". It's back in Rex, with Claude picking up where it left off.",
 				"fork":      "Forking " + name + ". The copy appears in Rex in a few seconds, with Claude picking up from the same point.",
 				"delete":    "Deleted " + name + ".",
 				"summarize": "Updated the summary.",
@@ -432,13 +443,16 @@ func (t *tui) frame(w, h int) string {
 	if len(rows) == 0 {
 		if t.query != "" {
 			add(sDim + "  Nothing matches “" + t.query + "”." + sOff)
+		} else if t.hiddenArchived() > 0 {
+			add(sDim + "  No open sessions. Press ⌘N on this host for a new one." + sOff)
 		} else {
 			add(sDim + "  No sessions yet. Press ⌘N on this host for a session in a fresh sandbox." + sOff)
 		}
 	}
+
 	for i := start; i < len(rows) && i < start+room; i++ {
 		b := rows[i]
-		if b.Archived && !shownArchivedHeader {
+		if b.Archived && !shownArchivedHeader && t.query == "" {
 			shownArchivedHeader = true
 			if i > 0 {
 				add("")
@@ -474,6 +488,10 @@ func (t *tui) frame(w, h int) string {
 		}
 		add(line)
 	}
+	if n := t.hiddenArchived(); n > 0 {
+		add("")
+		add(fmt.Sprintf(sDim+"  + %d archived  ·  h shows them  ·  / finds one by what you were doing"+sOff, n))
+	}
 
 	// Pad to put the details at the bottom.
 	for len(lines) < h-detailLines-1 {
@@ -498,11 +516,11 @@ func (t *tui) frame(w, h int) string {
 	case t.confirm != "":
 		foot = sYellow + " Delete " + t.confirm + " and everything in it? Press y to delete, anything else to keep it." + sOff
 	case t.searching:
-		foot = " / " + t.query + sRev + " " + sOff + sDim + "   enter to keep · esc to clear" + sOff
+		foot = " What were you working on? " + t.query + sRev + " " + sOff + sDim + "   enter picks it up · esc to stop" + sOff
 	case t.message != "" && time.Since(t.msgAt) < 6*time.Second:
 		foot = " " + t.message
 	default:
-		keys := []string{"tab settings", "↑↓ select", "/ search"}
+		keys := []string{"↑↓ select", "/ find"}
 		if sel != nil && sel.Archived {
 			keys = append(keys, "r reopen")
 		} else if sel != nil {
@@ -511,8 +529,8 @@ func (t *tui) frame(w, h int) string {
 		if sel != nil {
 			keys = append(keys, "f fork", "x delete")
 		}
-		keys = append(keys, "t template")
-		foot = sDim + " " + strings.Join(keys, "  ·  ")
+		keys = append(keys, "h archived", "t template")
+		foot = sDim + " " + strings.Join(keys, "   ")
 		if t.query != "" {
 			foot += "  ·  filter: “" + t.query + "” (esc clears)"
 		}
@@ -523,4 +541,38 @@ func (t *tui) frame(w, h int) string {
 		lines = lines[:h]
 	}
 	return strings.Join(lines, clearToEOL+"\r\n")
+}
+
+// hiddenArchived counts the archived sessions the list leaves out. Callers
+// hold t.mu.
+func (t *tui) hiddenArchived() int {
+	if t.showArchived || t.query != "" || t.st == nil {
+		return 0
+	}
+	n := 0
+	for _, b := range t.st.Backends {
+		if b.Archived && b.Ready && !b.Template && !b.Spare {
+			n++
+		}
+	}
+	return n
+}
+
+// animate redraws often while a setup step is running, so its spinner and
+// timer move between fetches.
+func (t *tui) animate() {
+	for range time.Tick(100 * time.Millisecond) {
+		t.mu.Lock()
+		running := false
+		if t.st != nil {
+			for _, s := range t.st.Setup.Steps {
+				running = running || (s.Took == 0 && !s.Failed)
+			}
+			running = running && t.st.Setup.Template == "building"
+		}
+		t.mu.Unlock()
+		if running {
+			t.redraw()
+		}
+	}
 }

@@ -70,6 +70,7 @@ type Setup struct {
 	Archil   bool     `json:"archil"`   // signed in to Archil
 	Template string   `json:"template"` // "", missing, building, ready, or failed
 	Log      []string `json:"log"`      // the end of the template build's output
+	Steps    []Step   `json:"steps"`    // the template build's steps so far
 	Error    string   `json:"error"`
 }
 
@@ -186,4 +187,12 @@ func (c *Client) do(method, path string, body, out any) error {
 		return json.Unmarshal(raw, out)
 	}
 	return nil
+}
+
+// Step is a step of building the template.
+type Step struct {
+	Label   string        `json:"label"`
+	Started time.Time     `json:"started"`
+	Took    time.Duration `json:"took,omitempty"` // 0 until it's done
+	Failed  bool          `json:"failed,omitempty"`
 }

@@ -54,10 +54,15 @@ STATUS = {
 SETUP = json.loads(json.dumps(STATUS))
 SETUP.update(ready=False, backends=[], claude={'logged_in': False, 'logged_in_at': '0001-01-01T00:00:00Z'})
 SETUP['template']['status'] = 'running'
-SETUP['setup'] = {'archil': True, 'template': 'building', 'error': '', 'log': [
-    'Creating the sandbox rex-dispatch-template…', 'Installing packages…',
-    'Setting up nodejs (22.14.0) …', 'Installing Rex…', 'Installed Rex preview into /usr/local/bin.',
-    'Installing Claude Code…', '✔ Claude Code successfully installed!']}
+import datetime as _dt
+_now = _dt.datetime.now(_dt.timezone.utc)
+def _ago(sec): return (_now - _dt.timedelta(seconds=sec)).isoformat()
+SETUP['setup'] = {'archil': True, 'template': 'building', 'error': '',
+    'steps': [
+        {'label': 'Creating the sandbox rex-dispatch-template', 'started': _ago(31), 'took': 23_400_000_000},
+        {'label': 'Starting Rex', 'started': _ago(8)},
+    ],
+    'log': ['Created service rex.']}
 current = {'st': STATUS}
 
 class H(BaseHTTPRequestHandler):
