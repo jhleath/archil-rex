@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -198,12 +199,36 @@ func (m *Manager) LookupLabel(name string) (string, *Backend) {
 	return found, fb
 }
 
-// Learn records that IDs seen in a backend's messages belong to it.
+// Learn records that windows and blocks seen in a backend's messages belong
+// to it. A backend also hears about the rest of the client (which session it
+// is looking at, for one), so its messages can name the lobby's objects or
+// another backend's: a message that names only sessions that aren't this
+// backend's teaches nothing, and sessions are never learned here, only
+// recorded when they are created.
 func (m *Manager) Learn(b *Backend, raw []byte) {
-	for _, id := range objectIDPattern.FindAll(raw, -1) {
-		m.index.LoadOrStore(string(id), b.Name)
+	ids := objectIDPattern.FindAll(raw, -1)
+	mine, foreign := false, false
+	for _, id := range ids {
+		if !bytes.HasPrefix(id, sessionPrefix) {
+			continue
+		}
+		if v, ok := m.index.Load(string(id)); ok && v.(string) == b.Name {
+			mine = true
+		} else {
+			foreign = true
+		}
+	}
+	if foreign && !mine {
+		return
+	}
+	for _, id := range ids {
+		if !bytes.HasPrefix(id, sessionPrefix) {
+			m.index.LoadOrStore(string(id), b.Name)
+		}
 	}
 }
+
+var sessionPrefix = []byte("session:")
 
 // Sessions lists every session across all backends, oldest backend first.
 func (m *Manager) Sessions() []api.Session {

@@ -132,3 +132,28 @@ func TestPromptLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestLearnIgnoresOtherSessions(t *testing.T) {
+	m := &Manager{}
+	a, b := &Backend{Name: "a"}, &Backend{Name: "b"}
+	const (
+		sa    = "session:00000000-0000-0000-0000-00000000000a"
+		lobby = "session:00000000-0000-0000-0000-0000000000ff"
+		blkA  = "block:00000000-0000-0000-0000-00000000000a"
+		winL  = "window:00000000-0000-0000-0000-0000000000ff"
+	)
+	m.index.Store(sa, "a")
+	// b hears that the client is looking at the lobby's session.
+	m.Learn(b, []byte(`{"session_id":"`+lobby+`","window_id":"`+winL+`"}`))
+	if _, ok := m.index.Load(lobby); ok {
+		t.Fatal("learned the lobby's session")
+	}
+	if _, ok := m.index.Load(winL); ok {
+		t.Fatal("learned the lobby's window")
+	}
+	// a's own session teaches a its blocks.
+	m.Learn(a, []byte(`{"session_id":"`+sa+`","block_id":"`+blkA+`"}`))
+	if v, _ := m.index.Load(blkA); v != "a" {
+		t.Fatalf("block owner = %v, want a", v)
+	}
+}

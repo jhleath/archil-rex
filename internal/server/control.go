@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -440,6 +441,11 @@ func (c *ClientConn) route(p msg, raw []byte) (string, *Backend) {
 	if id := routingID(p); id != "" {
 		if b := c.d.mgr.Lookup(id); b != nil {
 			return id, b
+		}
+		if strings.HasPrefix(id, "session:") && p.str("session_id") == id {
+			// A session that isn't one of ours is the lobby's: don't go
+			// looking at the other IDs in the request.
+			return "", nil
 		}
 	}
 	for _, id := range objectIDPattern.FindAll(raw, -1) {
