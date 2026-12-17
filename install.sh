@@ -94,7 +94,7 @@ who=$(archil whoami 2>&1) || {
 # pick a profile) to choose another.
 region=${ARCHIL_REGION:-$(echo "$who" | sed -n 's/^ *Region *//p' | head -n 1)}
 account=$(echo "$who" | sed -n 's/^ *Account *//p' | head -n 1)
-ok "Signed in to Archil" "${account:-}${account:+ · }${region:-default region}"
+ok "Signed in to Archil${account:+ as $account}" "${region:-default region}"
 
 # ── The sandbox ──────────────────────────────────────────────────────────
 
