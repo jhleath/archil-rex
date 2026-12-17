@@ -147,6 +147,11 @@ func (d *Dispatcher) check(ctx context.Context) bool {
 		o.mu.Lock()
 		o.template = "ready"
 		o.mu.Unlock()
+		// A template from an earlier install may already hold a Claude
+		// token: use it rather than asking for another.
+		if d.setup != nil && !d.setup.signedIn() {
+			d.setup.adoptToken(ctx)
+		}
 		d.mgr.SetReady()
 		return true
 	}

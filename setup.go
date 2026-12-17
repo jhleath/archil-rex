@@ -596,3 +596,9 @@ func (s *Setup) archilCommand() []string {
 	}
 	return nil
 }
+
+func (s *Setup) signedIn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saved.Token != ""
+}

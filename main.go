@@ -54,6 +54,7 @@ type Dispatcher struct {
 	lobbySock string
 	tickets   ticketStore
 
+	setup   *Setup
 	onb     *onboarding
 	onbKick chan struct{}
 
@@ -196,6 +197,7 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 	// The setup page and status API. They are always served on a private
 	// socket, which the dashboard reads, and on cfg.HTTP when set.
 	setup := newSetup(d)
+	d.setup = setup
 	statusSock := filepath.Join(cfg.StateDir, "http.sock")
 	_ = os.Remove(statusSock)
 	sln, err := net.Listen("unix", statusSock)
