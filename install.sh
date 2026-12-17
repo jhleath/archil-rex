@@ -36,9 +36,9 @@ case "$status" in
     # do; the next time Rex connects resumes it in a few seconds.
     archil sandbox create "$name" --vcpu-count 1 --mem-size-mib 2048 \
       --idle-ttl-seconds "$idle" -o json >/dev/null ;;
-  paused|pausing) echo "Resuming $name…"; archil sandbox resume "$name" -o json >/dev/null ;;
-  stopped|stopping) echo "Starting $name…"; archil sandbox start "$name" --yes -o json >/dev/null ;;
-  *) echo "Updating $name…" ;;
+  paused|pausing) echo "Resuming ${name}…"; archil sandbox resume "$name" -o json >/dev/null ;;
+  stopped|stopping) echo "Starting ${name}…"; archil sandbox start "$name" --yes -o json >/dev/null ;;
+  *) echo "Updating ${name}…" ;;
 esac
 
 echo "Installing rex-dispatch in it…"
