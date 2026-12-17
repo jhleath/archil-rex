@@ -20,7 +20,9 @@ echo "  the Archil CLI…"
 npm install -g --silent --prefix /opt/archil-cli archil >/dev/null
 
 echo "  Rex…"
-curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --tarball --channel preview >/dev/null
+curl -fsSL https://pkgs.superlogical.com/rex/install.sh -o /tmp/rex-install.sh
+sh /tmp/rex-install.sh --tarball --channel preview >/dev/null
+command -v rex >/dev/null || { echo "Installing Rex failed." >&2; exit 1; }
 
 echo "  rex-dispatch…"
 case "$(uname -m)" in

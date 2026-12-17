@@ -42,7 +42,8 @@ case "$status" in
 esac
 
 echo "Installing rex-dispatch in it…"
-archil sandbox run "$name" -- sh -c "curl -fsSL https://raw.githubusercontent.com/$repo/$ref/scripts/server-install.sh | REX_DISPATCH_REPO=$repo REX_DISPATCH_SANDBOX=$name REX_DISPATCH_REGION=$region sh"
+# A fresh sandbox may not have curl yet.
+archil sandbox run "$name" -- sh -c "command -v curl >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates >/dev/null; }; curl -fsSL https://raw.githubusercontent.com/$repo/$ref/scripts/server-install.sh -o /tmp/rex-dispatch-install.sh && REX_DISPATCH_REPO=$repo REX_DISPATCH_SANDBOX=$name REX_DISPATCH_REGION=$region sh /tmp/rex-dispatch-install.sh"
 
 archil sandbox ssh-config --install >/dev/null
 host="ssh://$name.archil"
