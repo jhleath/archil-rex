@@ -540,29 +540,11 @@ func (s *Setup) applyToken(ctx context.Context, token string) error {
 // where sessions start, so that a new session opens straight into Claude.
 func (s *Setup) answerFirstRun(ctx context.Context, dest string) error {
 	raw, _ := s.sshRun(ctx, dest, "cat ~/.claude.json 2>/dev/null", nil)
-	cfg := map[string]any{}
-	if len(bytes.TrimSpace(raw)) > 0 {
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			return fmt.Errorf("~/.claude.json: %w", err)
-		}
+	out, err := claudeFirstRun(raw)
+	if err != nil {
+		return fmt.Errorf("~/.claude.json: %w", err)
 	}
-	cfg["hasCompletedOnboarding"] = true
-	if _, ok := cfg["theme"]; !ok {
-		cfg["theme"] = "dark"
-	}
-	projects, _ := cfg["projects"].(map[string]any)
-	if projects == nil {
-		projects = map[string]any{}
-	}
-	home, _ := projects["/root"].(map[string]any)
-	if home == nil {
-		home = map[string]any{}
-	}
-	home["hasTrustDialogAccepted"] = true
-	projects["/root"] = home
-	cfg["projects"] = projects
-	out, _ := json.MarshalIndent(cfg, "", "  ")
-	_, err := s.sshRun(ctx, dest, "umask 077 && cat > ~/.claude.json.rex-dispatch && mv ~/.claude.json.rex-dispatch ~/.claude.json", out)
+	_, err = s.sshRun(ctx, dest, "umask 077 && cat > ~/.claude.json.rex-dispatch && mv ~/.claude.json.rex-dispatch ~/.claude.json", out)
 	return err
 }
 

@@ -100,6 +100,11 @@ func (b *Backend) watch(sock string, stop chan struct{}) {
 		b.program = summary
 		b.mu.Unlock()
 		busy := summary == "working"
+		if b.template && holding && !busy {
+			// Claude finished a turn in the template: it may have changed
+			// something. Refresh the spares once things are quiet.
+			b.m.TemplateChanged(30 * time.Second)
+		}
 		switch {
 		case busy && !holding:
 			b.mu.Lock()

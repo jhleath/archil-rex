@@ -38,6 +38,7 @@ type Backend struct {
 	idleTimer *time.Timer
 	watchStop chan struct{}
 	program   string // summary of program states, from the watcher
+	template  bool   // the template machine itself: never spare, never retired
 }
 
 // Manager owns the set of backends, persists it, and keeps a pool of spares.
@@ -55,14 +56,31 @@ type Manager struct {
 	statusMu    sync.Mutex
 	statusCache map[string]string
 	statusAt    time.Time
+
+	template              *Backend
+	retiring              map[string]bool
+	recycleTimer          *time.Timer
+	failedAt              time.Time
+	OnTemplateSessionGone func()
 }
 
 type persisted struct {
 	Backends []*Backend `json:"backends"`
+	// Retiring names sandboxes whose sessions closed but which haven't been
+	// deleted or paused yet, so a restart can finish the job.
+	Retiring []string `json:"retiring,omitempty"`
 }
 
 func NewManager(cfg *Config, prov Provider, log *slog.Logger) (*Manager, error) {
-	m := &Manager{cfg: cfg, prov: prov, log: log, backends: map[string]*Backend{}, kick: make(chan struct{}, 1)}
+	m := &Manager{cfg: cfg, prov: prov, log: log, backends: map[string]*Backend{}, retiring: map[string]bool{}, kick: make(chan struct{}, 1)}
+	m.template = &Backend{
+		Name: prov.TemplateName(), Ready: true, template: true, m: m,
+		Sessions: map[string]string{}, provisioned: make(chan struct{}),
+	}
+	close(m.template.provisioned)
+	// The template is reachable by name like any backend, but isn't saved,
+	// listed with the others, counted as a spare, or retired.
+	m.backends[m.template.Name] = m.template
 	raw, err := os.ReadFile(m.statePath())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -71,6 +89,10 @@ func NewManager(cfg *Config, prov Provider, log *slog.Logger) (*Manager, error) 
 		var p persisted
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, fmt.Errorf("reading %s: %w", m.statePath(), err)
+		}
+		for _, name := range p.Retiring {
+			m.retiring[name] = true
+			go m.retire(&Backend{Name: name, m: m})
 		}
 		for _, b := range p.Backends {
 			if !b.Ready {
@@ -114,6 +136,10 @@ func (m *Manager) save() {
 	for _, name := range m.order {
 		p.Backends = append(p.Backends, m.backends[name])
 	}
+	for name := range m.retiring {
+		p.Retiring = append(p.Retiring, name)
+	}
+	sort.Strings(p.Retiring)
 	raw, _ := json.MarshalIndent(p, "", "  ")
 	tmp := m.statePath() + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
@@ -242,15 +268,71 @@ func (m *Manager) RemoveSession(id string) {
 		return
 	}
 	delete(b.Sessions, id)
-	retire := len(b.Sessions) == 0 && !b.Spare
+	retire := len(b.Sessions) == 0 && !b.Spare && !b.template
 	if retire {
 		m.forget(b)
+		m.retiring[b.Name] = true
 	}
 	m.save()
 	m.mu.Unlock()
 	if retire {
 		go m.retire(b)
 	}
+	if b.template {
+		// Leaving the template session is the moment to pick up its changes.
+		m.TemplateChanged(0)
+		if m.OnTemplateSessionGone != nil {
+			go m.OnTemplateSessionGone()
+		}
+	}
+}
+
+// TemplateChanged notes that the template may have changed. After a quiet
+// period, the spares are replaced with fresh forks.
+func (m *Manager) TemplateChanged(after time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.recycleTimer != nil {
+		m.recycleTimer.Stop()
+	}
+	m.recycleTimer = time.AfterFunc(after, func() {
+		m.log.Info("template changed; refreshing spares")
+		m.RecycleSpares()
+	})
+}
+
+// Template returns the backend for the template machine.
+func (m *Manager) Template() *Backend {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.template
+}
+
+// clearSessions destroys every session on a Rex server. A connection has to
+// be attached to a session to destroy it.
+func clearSessions(ctx context.Context, sock string) error {
+	c, err := dialRexConn(ctx, sock)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	list, err := c.call("session.list", nil)
+	if err != nil {
+		return err
+	}
+	var l struct {
+		Sessions []sessionSummary `json:"sessions"`
+	}
+	_ = json.Unmarshal(mustJSON(list), &l)
+	for _, s := range l.Sessions {
+		if _, err := c.call("session.attach", map[string]any{"session_id": s.SessionID}); err != nil {
+			return fmt.Errorf("clearing %s: %w", s.SessionID, err)
+		}
+		if _, err := c.call("session.destroy", map[string]any{"session_id": s.SessionID}); err != nil {
+			return fmt.Errorf("clearing %s: %w", s.SessionID, err)
+		}
+	}
+	return nil
 }
 
 // forget removes b from the manager. Callers hold m.mu.
@@ -280,6 +362,10 @@ func (m *Manager) retire(b *Backend) {
 		return
 	}
 	m.log.Info("retired backend", "backend", b.Name, "policy", m.cfg.OnClose)
+	m.mu.Lock()
+	delete(m.retiring, b.Name)
+	m.save()
+	m.mu.Unlock()
 }
 
 func randomName(prefix string) string {
@@ -311,9 +397,15 @@ func (m *Manager) newBackend(spare bool) *Backend {
 		defer cancel()
 		m.log.Info("provisioning backend", "backend", b.Name, "spare", spare)
 		err := m.prov.Fork(ctx, b.Name)
+		var sock string
 		if err == nil {
 			// Bring up the forward now, so a spare is ready to use at once.
-			_, err = b.connect(ctx)
+			sock, err = b.connect(ctx)
+		}
+		if err == nil {
+			// A fork carries whatever sessions the template had open, such as
+			// the template session itself. Start clean.
+			err = clearSessions(ctx, sock)
 		}
 		m.mu.Lock()
 		if err != nil {
@@ -327,6 +419,9 @@ func (m *Manager) newBackend(spare bool) *Backend {
 		close(b.provisioned)
 		if err != nil {
 			m.log.Error("provisioning backend failed", "backend", b.Name, "err", err)
+			m.mu.Lock()
+			m.failedAt = time.Now()
+			m.mu.Unlock()
 			dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			_ = m.prov.Delete(dctx, b.Name)
 			dcancel()
@@ -374,6 +469,7 @@ func (m *Manager) Release(b *Backend) {
 		return
 	}
 	m.forget(b)
+	m.retiring[b.Name] = true
 	m.save()
 	m.mu.Unlock()
 	go m.retire(b)
@@ -397,6 +493,11 @@ func (m *Manager) RunPool(ctx context.Context) {
 			if b.Spare {
 				spares++
 			}
+		}
+		// After a failure, wait before trying again, so a broken template
+		// doesn't turn into a stream of forks.
+		if time.Since(m.failedAt) < 2*time.Minute {
+			spares = m.cfg.Spares
 		}
 		m.mu.Unlock()
 		for ; spares < m.cfg.Spares; spares++ {
@@ -609,6 +710,7 @@ type backendInfo struct {
 	Connected bool             `json:"connected"`
 	Machine   string           `json:"machine"` // running, paused, ... as the provider reports it
 	Program   string           `json:"program"` // working, blocked, done, idle, or empty if unknown
+	Template  bool             `json:"template,omitempty"`
 	CreatedAt time.Time        `json:"created_at"`
 	Sessions  []sessionSummary `json:"sessions"`
 }
@@ -628,6 +730,14 @@ func (m *Manager) Snapshot() []backendInfo {
 		out = append(out, info)
 	}
 	m.mu.Unlock()
+	bs = append([]*Backend{m.template}, bs...)
+	m.mu.Lock()
+	tinfo := backendInfo{Name: m.template.Name, Ready: true, Template: true, Sessions: []sessionSummary{}}
+	for id, label := range m.template.Sessions {
+		tinfo.Sessions = append(tinfo.Sessions, sessionSummary{SessionID: id, Label: label})
+	}
+	m.mu.Unlock()
+	out = append([]backendInfo{tinfo}, out...)
 	machines := m.machineStatuses()
 	for i, b := range bs {
 		b.mu.Lock()

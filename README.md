@@ -67,21 +67,42 @@ You need the [Archil CLI](https://archil.com), signed in, and Rex.
    scripts/make-template.sh            # makes rex-claude-template
    ```
 
-2. **Build and run rex-dispatch:**
+2. **Build and run rex-dispatch.** `make` also builds a Linux copy, which
+   rex-dispatch installs in the template to run the template session:
 
    ```sh
-   go build -o rex-dispatch .
+   make
    ./rex-dispatch
    ```
 
-3. **Sign in to Claude.** Open <http://127.0.0.1:7298> and press
-   **Sign in to Claude**. rex-dispatch runs `claude setup-token` in the
-   template, which makes a long-lived token for machines like these, and
-   installs it so every new session starts signed in.
+3. **Add the host to Rex.** In Rex, choose **Add Host…** and paste
+   `~/.local/state/rex-dispatch/rex.sock`. That's the last step outside Rex.
 
-4. **Add the host to Rex.** In Rex, choose **Add Host…** and paste the
-   socket path the setup page shows (by default
-   `~/.local/state/rex-dispatch/rex.sock`). Press ⌘N on that host.
+4. **Open the `template` session.** The first time, it asks you to sign in
+   to Claude: open the link, paste the code. That makes a long-lived token
+   that every sandbox starts with. Then Claude opens, ready to set up the
+   template: tell it what tools to install and which repositories to clone.
+
+Press ⌘N on the host for a session in a fresh sandbox, with Claude running.
+
+## What the host shows
+
+Besides your own sessions, the host always lists two:
+
+- **`sandboxes`**: a read-only table of every sandbox, whether its machine
+  is running or paused, and what Claude is doing in it (working, waiting on
+  you, idle). `rex-dispatch status` prints the same table.
+- **`template`**: a session in the template sandbox itself. Whatever you
+  change there, every new session starts with. About 30 seconds after Claude
+  finishes a change there, or when you close the session, the spare
+  sandboxes are replaced with fresh forks. Each fork starts with no sessions
+  of its own; the copy of the template session is removed.
+
+Credentials you add to the template are copied into every sandbox. For
+GitHub, prefer a fine-grained token limited to the repositories you need.
+
+A setup page at <http://127.0.0.1:7298> shows the same status, and can also
+sign you in to Claude.
 
 ## Options
 
@@ -92,7 +113,10 @@ You need the [Archil CLI](https://archil.com), signed in, and Rex.
 | `-on-close` | `delete` | What to do with a closed session's sandbox: `delete`, `pause`, or `keep` |
 | `-idle-timeout` | `10m` | Disconnect from an unused sandbox after this long |
 | `-keep-awake` | `true` | Keep a sandbox awake while a program in it reports it is working |
+| `-session-command` | `claude` | What a new session's first tab runs (a shell is left when it exits) |
+| `-dashboard` | `true` | List the read-only `sandboxes` session |
 | `-http` | `127.0.0.1:7298` | Setup page address (empty turns it off) |
+| `-http-token` | | Token the setup page asks for; generated when `-http` isn't a loopback address |
 | `-listen` | `STATE_DIR/rex.sock` | Socket Rex connects to |
 | `-state-dir` | `~/.local/state/rex-dispatch` | State, sockets, and the lobby |
 | `-archil-profile` | | Archil profile to use |
@@ -102,7 +126,9 @@ You need the [Archil CLI](https://archil.com), signed in, and Rex.
 
 Anyone who can open rex-dispatch's socket can run programs in every sandbox,
 so it is created readable only by you. The setup page listens on
-`127.0.0.1` only, and refuses requests from other web pages. The Claude
+`127.0.0.1` by default and refuses requests from other web pages. On any
+other address it requires a token: rex-dispatch prints a link ending in
+`?token=…` that signs the browser in. The Claude
 token is kept in `STATE_DIR/setup.json` (mode 0600) and in the template at
 `/etc/profile.d/claude-code-token.sh`.
 

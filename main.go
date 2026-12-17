@@ -66,12 +66,23 @@ func (d *Dispatcher) sessions() []sessionSummary {
 		out = append(out, sessionSummary{SessionID: d.dashboardID, Label: dashboardLabel})
 	}
 	d.dashMu.Unlock()
+	t := d.mgr.Template()
+	d.mgr.mu.Lock()
+	for id, label := range t.Sessions {
+		out = append(out, sessionSummary{SessionID: id, Label: label})
+	}
+	d.mgr.mu.Unlock()
 	return append(out, d.mgr.Sessions()...)
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "status" {
-		os.Exit(runStatus(os.Args[2:]))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "status":
+			os.Exit(runStatus(os.Args[2:]))
+		case "template-session":
+			os.Exit(runTemplateSession(os.Args[2:]))
+		}
 	}
 	home, _ := os.UserHomeDir()
 	cfg := &Config{}
@@ -209,6 +220,7 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 	if cfg.Dashboard {
 		go d.keepDashboard(ctx, statusSock)
 	}
+	go d.startTemplateSession(ctx, setup)
 	log.Info("rex-dispatch ready", "listen", cfg.Listen, "spares", cfg.Spares, "on_close", cfg.OnClose)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

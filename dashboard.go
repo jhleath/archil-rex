@@ -23,41 +23,56 @@ import (
 
 const dashboardLabel = "sandboxes"
 
-// callRex sends one request to a Rex server and returns the response.
-func callRex(ctx context.Context, sock, method string, payload any) (msg, error) {
+// rexConn is a simple, sequential connection to a Rex server, for the
+// dispatcher's own requests.
+type rexConn struct {
+	ws   *websocket.Conn
+	next int
+}
+
+func dialRexConn(ctx context.Context, sock string) (*rexConn, error) {
 	ws, err := dialRex(ctx, sock, controlPath, controlSubprotocol)
 	if err != nil {
 		return nil, err
 	}
-	defer ws.Close()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = ws.SetReadDeadline(dl)
 	}
 	hello := `{"type":"hello","client":{"kind":"cli","platform":"linux","name":"rex-dispatch","version":"0"},"api_revision":24}`
 	if err := ws.WriteMessage(websocket.TextMessage, []byte(hello)); err != nil {
+		ws.Close()
 		return nil, err
 	}
 	if _, _, err := ws.ReadMessage(); err != nil {
+		ws.Close()
 		return nil, err
 	}
+	return &rexConn{ws: ws}, nil
+}
+
+func (c *rexConn) Close() { c.ws.Close() }
+
+func (c *rexConn) call(method string, payload any) (msg, error) {
+	c.next++
+	id := fmt.Sprint(c.next)
 	req := msg{}
 	req.setStr("type", "request")
-	req.setStr("id", "1")
+	req.setStr("id", id)
 	req.setStr("method", method)
 	if payload != nil {
 		req.setPayload(payload)
 	}
 	raw, _ := json.Marshal(req)
-	if err := ws.WriteMessage(websocket.TextMessage, raw); err != nil {
+	if err := c.ws.WriteMessage(websocket.TextMessage, raw); err != nil {
 		return nil, err
 	}
 	for {
-		_, raw, err := ws.ReadMessage()
+		_, raw, err := c.ws.ReadMessage()
 		if err != nil {
 			return nil, err
 		}
 		m, err := parseMsg(raw)
-		if err != nil || m.str("type") != "response" || m.str("id") != "1" {
+		if err != nil || m.str("type") != "response" || m.str("id") != id {
 			continue
 		}
 		if e, failed := m["error"]; failed {
@@ -65,6 +80,16 @@ func callRex(ctx context.Context, sock, method string, payload any) (msg, error)
 		}
 		return m.payload(), nil
 	}
+}
+
+// callRex sends one request to a Rex server and returns the response.
+func callRex(ctx context.Context, sock, method string, payload any) (msg, error) {
+	c, err := dialRexConn(ctx, sock)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	return c.call(method, payload)
 }
 
 // keepDashboard keeps a "sandboxes" session in the lobby whose terminal shows
@@ -193,17 +218,18 @@ func (st statusView) table() string {
 	}
 	fmt.Fprintf(&b, "\n %srex-dispatch%s  ·  template %s (%s)  ·  %s  ·  %s\n\n",
 		bold, reset, st.Template.Name, st.Template.Status, signed, time.Now().Format("15:04:05"))
-	fmt.Fprintf(&b, " %s%-22s %-14s %-10s %-16s %s%s\n", dim, "SESSION", "SANDBOX", "MACHINE", "CLAUDE", "REX", reset)
-	if len(st.Backends) == 0 {
-		fmt.Fprintf(&b, " %sNo sandboxes yet.%s\n", dim, reset)
-	}
+	// Cells may hold color codes, so widths are measured on what shows.
+	type cell = string
+	rows := [][]cell{{"SESSION", "SANDBOX", "MACHINE", "CLAUDE", "REX"}}
+	dimRow := []bool{true}
 	for _, be := range st.Backends {
-		label := "—"
+		label := dim + "—" + reset
 		if len(be.Sessions) > 0 {
 			label = be.Sessions[0].Label
 			if label == "" {
 				label = be.Sessions[0].SessionID[len(be.Sessions[0].SessionID)-6:]
 			}
+			label = trunc(label, 28)
 		}
 		program := map[string]string{
 			"working": green + "working" + reset, "blocked": yellow + "waiting on you" + reset,
@@ -214,6 +240,8 @@ func (st statusView) table() string {
 		}
 		rex := "idle"
 		switch {
+		case be.Template:
+			rex = "template"
 		case !be.Ready:
 			rex = "creating"
 		case be.Spare:
@@ -221,22 +249,43 @@ func (st statusView) table() string {
 		case be.Connected:
 			rex = "connected"
 		}
+		if be.Template && be.Connected {
+			rex += ", connected"
+		}
 		machine := be.Machine
 		if machine == "" {
 			machine = "?"
 		}
-		row := fmt.Sprintf(" %-22s %-14s %-10s ", trunc(label, 22), be.Name, machine)
-		if be.Spare {
-			row = dim + row + reset
+		rows = append(rows, []cell{label, be.Name, machine, program, rex})
+		dimRow = append(dimRow, be.Spare)
+	}
+	widths := make([]int, len(rows[0]))
+	for _, r := range rows {
+		for i, c := range r {
+			if w := visibleLen(c); w > widths[i] {
+				widths[i] = w
+			}
 		}
-		// %-16s would count the color codes, so pad by hand.
-		pad := 16 - visibleLen(program)
-		if pad < 1 {
-			pad = 1
+	}
+	for ri, r := range rows {
+		var line strings.Builder
+		line.WriteString(" ")
+		for i, c := range r {
+			if dimRow[ri] {
+				c = dim + strings.ReplaceAll(c, reset, reset+dim) + reset
+			}
+			line.WriteString(c)
+			if i < len(r)-1 {
+				line.WriteString(strings.Repeat(" ", widths[i]-visibleLen(c)+3))
+			}
 		}
-		fmt.Fprintf(&b, "%s%s%s%s\n", row, program, strings.Repeat(" ", pad), rex)
+		b.WriteString(line.String() + "\n")
+	}
+	if len(st.Backends) == 0 {
+		fmt.Fprintf(&b, " %sNo sandboxes yet.%s\n", dim, reset)
 	}
 	fmt.Fprintf(&b, "\n %sRead-only. Press ⌘N on this host for a new session in a fresh sandbox.%s\n", dim, reset)
+	fmt.Fprintf(&b, " %sOpen the \"template\" session to change what new sessions start with.%s\n", dim, reset)
 	fmt.Fprintf(&b, " %s%d spare kept ready · closed sessions' sandboxes are %sd%s\n", dim, st.Options.Spares, st.Options.OnClose, reset)
 	return b.String()
 }
