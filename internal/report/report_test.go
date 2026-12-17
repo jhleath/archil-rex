@@ -63,3 +63,19 @@ func TestServerFilesReports(t *testing.T) {
 		t.Error("no rate limit")
 	}
 }
+
+func TestRingSurvivesARestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recent.log")
+	a := NewRing(slog.NewTextHandler(io.Discard, nil), 10)
+	slog.New(a).Warn("before the restart")
+	if err := a.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	b := NewRing(slog.NewTextHandler(io.Discard, nil), 10)
+	b.Load(path)
+	slog.New(b).Info("after")
+	all := strings.Join(b.Lines(), "\n")
+	if !strings.Contains(all, "before the restart") || !strings.Contains(all, "restarted") || !strings.Contains(all, "after") {
+		t.Fatalf("lines = %q", all)
+	}
+}

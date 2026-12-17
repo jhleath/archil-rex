@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -98,3 +99,23 @@ var started = time.Now()
 
 // Uptime is how long rex-dispatch has been running.
 func Uptime() string { return time.Since(started).Round(time.Second).String() }
+
+// Save writes the records kept to path, so that the next run's reports
+// include what happened before a restart.
+func (r *Ring) Save(path string) error {
+	return os.WriteFile(path, []byte(strings.Join(r.Lines(), "\n")), 0o600)
+}
+
+// Load adds the records a previous run saved, marking where it ended.
+func (r *Ring) Load(path string) {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return
+	}
+	for _, l := range strings.Split(string(data), "\n") {
+		if l != "" {
+			r.buf.add(l)
+		}
+	}
+	r.buf.add(time.Now().UTC().Format("2006-01-02T15:04:05Z") + " INFO (rex-dispatch restarted)")
+}

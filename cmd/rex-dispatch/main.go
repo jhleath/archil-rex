@@ -20,8 +20,8 @@ import (
 )
 
 // defaultReportURL is where problem reports go unless -report-url says
-// otherwise. Set when the reports server is up.
-const defaultReportURL = ""
+// otherwise: the maintainers' reports server, an Archil disk service.
+const defaultReportURL = "https://svc-reports-jd3jvjkw.prod-aws-us-west-2-green.archil.app/v1/reports"
 
 func main() {
 	if len(os.Args) > 1 {
@@ -102,7 +102,11 @@ func main() {
 			log.Info("log level changed", "level", level.Level())
 		}
 	}()
+	recent := filepath.Join(cfg.StateDir, "recent.log")
+	cfg.LogRing.Load(recent)
+	defer func() { _ = cfg.LogRing.Save(recent) }()
 	if err := server.Run(cfg, a, log); err != nil {
+		_ = cfg.LogRing.Save(recent)
 		log.Error("exiting", "err", err)
 		os.Exit(1)
 	}
