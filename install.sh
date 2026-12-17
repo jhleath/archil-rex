@@ -21,6 +21,11 @@ if ! archil whoami >/dev/null 2>&1; then
   exit 1
 fi
 
+# rex-dispatch works in the region your CLI uses, which is where its sandbox
+# goes. Set ARCHIL_REGION (or pick a profile) to choose another.
+region=${ARCHIL_REGION:-$(archil whoami 2>&1 | sed -n 's/^ *Region *//p' | head -n 1)}
+echo "Using the Archil region ${region:-(default)}."
+
 status=$(archil sandbox get "$name" -o json 2>/dev/null | sed -n 's/.*"status": *"\([a-z]*\)".*/\1/p' | head -n 1)
 case "$status" in
   "")
@@ -33,7 +38,7 @@ case "$status" in
 esac
 
 echo "Installing rex-dispatch in it…"
-archil sandbox run "$name" -- sh -c "curl -fsSL https://raw.githubusercontent.com/$repo/$ref/scripts/server-install.sh | REX_DISPATCH_REPO=$repo REX_DISPATCH_SANDBOX=$name sh"
+archil sandbox run "$name" -- sh -c "curl -fsSL https://raw.githubusercontent.com/$repo/$ref/scripts/server-install.sh | REX_DISPATCH_REPO=$repo REX_DISPATCH_SANDBOX=$name REX_DISPATCH_REGION=$region sh"
 
 archil sandbox ssh-config --install >/dev/null
 host="ssh://$name.archil"

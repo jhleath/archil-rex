@@ -38,13 +38,13 @@ chmod 755 /usr/local/bin/rex-dispatch.new
 mv /usr/local/bin/rex-dispatch.new /usr/local/bin/rex-dispatch
 
 echo "  the service…"
-if archil-sandbox services get rex-dispatch >/dev/null 2>&1; then
-  archil-sandbox services restart rex-dispatch >/dev/null
-else
-  archil-sandbox services create rex-dispatch --dir /root \
+# Its sign-in and sandboxes stay in the region it was installed from.
+region_env=
+[ -n "${REX_DISPATCH_REGION:-}" ] && region_env="--env ARCHIL_REGION=$REX_DISPATCH_REGION"
+archil-sandbox services delete rex-dispatch >/dev/null 2>&1 || true
+archil-sandbox services create rex-dispatch --dir /root $region_env \
     --env HOME=/root --env USER=root --env SHELL=/bin/bash --env LANG=C.UTF-8 \
     --env PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     -- /usr/local/bin/rex-dispatch -listen /root/.local/state/rex/run/server.sock -http "" \
        -archil /opt/archil-cli/bin/archil >/dev/null
-fi
 echo "  rex-dispatch is running."
