@@ -632,7 +632,9 @@ func (c *ClientConn) onUpstreamResponse(u *Upstream, method, id string, m msg) {
 	h := c.hooks[id]
 	delete(c.hooks, id)
 	c.mu.Unlock()
-	if method == "data.connect" {
+	if method == "data.connect" || method == "block.method" {
+		// Data streams, and uploads begun by a block method, open with a
+		// ticket: remember which server gave it out.
 		c.d.tickets.remember(m, u)
 	}
 	if h != nil && !h(m) {

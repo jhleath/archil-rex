@@ -26,11 +26,21 @@ type ticketStore struct {
 }
 
 func (t *ticketStore) remember(resp msg, u *Upstream) {
-	var p struct {
+	type ticket struct {
 		Ticket      string `json:"ticket"`
 		ExpiresInMS int64  `json:"expires_in_ms"`
 	}
-	if json.Unmarshal(resp["payload"], &p) != nil || p.Ticket == "" {
+	var p struct {
+		ticket
+		Result *ticket `json:"result"` // as block methods answer
+	}
+	if json.Unmarshal(resp["payload"], &p) != nil {
+		return
+	}
+	if p.Ticket == "" && p.Result != nil {
+		p.ticket = *p.Result
+	}
+	if p.Ticket == "" {
 		return
 	}
 	ttl := time.Duration(p.ExpiresInMS) * time.Millisecond
