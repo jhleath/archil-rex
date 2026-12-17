@@ -37,6 +37,19 @@ func (t *tui) rows() []api.Backend {
 			active = append(active, b)
 		}
 	}
+	if len(words) > 0 && len(found) == 0 {
+		// Nothing yet, perhaps mid-word: keep everything in view.
+		t.noMatch = true
+		var all []api.Backend
+		for _, b := range t.st.Backends {
+			if !b.Template && !b.Spare && b.Ready {
+				all = append(all, b)
+			}
+		}
+		sort.SliceStable(all, func(i, j int) bool { return lastUsed(all[i]).After(lastUsed(all[j])) })
+		return all
+	}
+	t.noMatch = false
 	if len(words) > 0 {
 		sort.SliceStable(found, func(i, j int) bool {
 			if score[found[i].Name] != score[found[j].Name] {
@@ -144,7 +157,8 @@ func (t *tui) selectedRow(rows []api.Backend) (int, *api.Backend) {
 	if len(rows) == 0 {
 		return -1, nil
 	}
-	t.selected = rows[0].Name
+	// Not remembered: the selected session may only be out of view for a
+	// moment, as while it's being reopened.
 	return 0, &rows[0]
 }
 

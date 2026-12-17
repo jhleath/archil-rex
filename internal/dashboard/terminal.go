@@ -7,7 +7,7 @@ import (
 )
 
 // readKeys waits up to d for input and returns the keys typed, with arrows,
-// enter, escape and backspace named.
+// enter, escape, backspace and ctrl+letter named.
 func readKeys(fd int, d time.Duration) []string {
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	n, err := unix.Poll(fds, int(d/time.Millisecond))
@@ -48,6 +48,9 @@ func readKeys(fd int, d time.Duration) []string {
 			in = in[1:]
 		case in[0] == 0x7f || in[0] == 0x08:
 			keys = append(keys, "backspace")
+			in = in[1:]
+		case in[0] >= 0x01 && in[0] <= 0x1a:
+			keys = append(keys, "ctrl+"+string(rune('a'+in[0]-1)))
 			in = in[1:]
 		case in[0] < 0x20:
 			in = in[1:]

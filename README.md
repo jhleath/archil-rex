@@ -3,23 +3,27 @@
 **Press ⌘N. Get a fresh cloud computer with Claude Code already running in it.**
 
 <p align="center">
-  <img src="docs/images/sandboxes.png" width="820" alt="The rex-dispatch dashboard: five sessions, each in its own sandbox, showing what Claude is doing in each and a summary of the selected one">
+  <img src="docs/images/demo.gif" width="820" alt="The rex-dispatch dashboard: a new session appears, one is forked, and an archived one is found by typing what it was about and reopened">
 </p>
 
 `archil-rex` turns [Rex](https://www.superlogical.com/rex) into a launcher for
 cloud sandboxes. Every new session gets its own [Archil](https://archil.com)
-sandbox: a whole machine, set up the way you like, with Claude Code open and
-signed in. It takes about three seconds.
+sandbox, a whole machine set up the way you like, with Claude Code open and
+signed in.
 
-- 🧪 **Run ten Claudes at once.** Each one gets its own machine, so none of
-  them can step on the others, or on your laptop.
-- 🧰 **Set up once, get it everywhere.** Install your tools and clone your
-  repos into a template one time. Every new session starts as a copy of it.
-- 💤 **Pay for what's working.** Sandboxes pause by themselves when they're
-  idle. Type into one and it wakes, right where it left off.
-- 🗂️ **Keep track of all of them.** A dashboard lists every session, what
-  Claude is doing in it, and a summary of what it has done so far.
-- 🔑 **No keys to copy.** You sign in by clicking links.
+- 💤 **Pay only while Claude is working.** A session's sandbox pauses by
+  itself as soon as nothing is running in it, and wakes where it left off
+  when you type. Ten sessions open all day cost what their busy minutes cost.
+- 📈 **Never run out of room.** Disk space grows as you use it, with no
+  volume to size. Need more CPU? Open another session: each one is its own
+  machine, so ten Claudes don't share one laptop, or step on each other.
+- 🗂️ **Close sessions without worrying.** A closed session is archived, not
+  deleted. Type what you were doing ("the slow reports query") and the
+  dashboard finds it and picks it up where it left off, conversation and all.
+
+And: install your tools and clone your repos into a template once, and every
+session starts as a copy of it. Press `^F` to fork a session into two.
+Nothing to copy-paste: you sign in by clicking links.
 
 ## Get started in about 3 minutes
 
@@ -69,15 +73,20 @@ machine is running or paused, and whether Claude is working, waiting on you,
 or done. Select one to see what you asked for, Claude's latest reply, what
 it cost, and how many lines it changed.
 
+The dashboard opens on a search box. Type what you're looking for and it
+ranks every session, open or archived, by its summary and what you asked.
+
 | Key | What it does |
 | --- | --- |
+| type | Find a session by what it was about |
 | `↑` `↓` | Select a session |
-| `/` | Search, summaries included |
-| `a` | Archive: pause the session and hide it from Rex, for later |
-| `r` | Reopen an archived session, with Claude picking up where it left off |
-| `f` | Fork a session: a copy of its sandbox, conversation and all, as a new session |
-| `x` | Delete a session and its sandbox |
-| `t` | Open the template |
+| `enter` | Reopen the selected archived session, with Claude picking up where it left off |
+| `^F` | Fork a session: a copy of its sandbox, conversation and all, as a new session |
+| `^A` | Archive a session now: pause it and take it out of Rex |
+| `^S` | Summarize a session again |
+| `^X` | Delete a session and its sandbox |
+| `^O` | List archived sessions too |
+| `^T` | Open the template |
 
 **Settings** is where you sign in to Claude again, and choose how many spare
 sandboxes to keep warm so ⌘N is instant.

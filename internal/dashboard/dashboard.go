@@ -32,8 +32,8 @@ type tui struct {
 
 	selected     string // backend name
 	query        string
-	searching    bool
 	showArchived bool
+	noMatch      bool // the search matches nothing (yet), so everything is listed
 	view         string // "" for sandboxes, or "settings"
 	confirm      string // backend awaiting a yes to delete, or "signout"
 	leave        string // set by a key: what to open in this terminal
@@ -169,18 +169,13 @@ func (t *tui) handle(k string) {
 		}
 		return
 	}
-	if k == "tab" || (!t.searching && (k == "1" || k == "2")) {
+	if k == "tab" {
 		switch {
-		case k == "1":
-			t.view = ""
-		case k == "2":
-			t.view = "settings"
 		case t.view == "":
 			t.view = "settings"
 		default:
 			t.view = ""
 		}
-		t.searching = false
 		return
 	}
 	if t.view == "" && t.setupStep() != 0 {
@@ -217,68 +212,56 @@ func (t *tui) handle(k string) {
 		}
 		return
 	}
-	if t.searching {
-		switch k {
-		case "esc":
-			t.searching, t.query = false, ""
-		case "enter":
-			// Pick up the best match where it left off.
-			t.searching = false
-			if sel != nil && sel.Archived {
-				t.act(sel.Name, "restore", "Reopening")
-				t.query = ""
-			} else if sel != nil {
-				t.say("That session is open in Rex: switch to " + sessionLabel(*sel) + " there.")
-			}
-		case "backspace":
-			if r := []rune(t.query); len(r) > 0 {
-				t.query = string(r[:len(r)-1])
-			}
-		case "up":
-			move(-1)
-		case "down":
-			move(1)
-		default:
-			if len([]rune(k)) == 1 && k >= " " {
-				t.query += k
-			}
-		}
-		return
-	}
+	// The sessions list: whatever you type goes in the search box, and
+	// ctrl keys act on the selected session.
 	switch k {
-	case "up", "k":
+	case "up":
 		move(-1)
-	case "down", "j":
+	case "down":
 		move(1)
-	case "/":
-		t.searching = true
-	case "esc":
+	case "esc", "ctrl+u":
 		t.query = ""
-	case "h":
+	case "backspace":
+		if r := []rune(t.query); len(r) > 0 {
+			t.query = string(r[:len(r)-1])
+		}
+	case "ctrl+w":
+		q := strings.TrimRight(t.query, " ")
+		t.query = q[:strings.LastIndex(q, " ")+1]
+	case "enter":
+		// Pick up the selected session where it left off.
+		switch {
+		case sel == nil || t.noMatch:
+		case sel.Archived:
+			t.act(sel.Name, "restore", "Reopening")
+			t.query, t.selected = "", sel.Name
+		default:
+			t.say("That session is open in Rex: switch to " + sessionLabel(*sel) + " there.")
+		}
+	case "ctrl+o":
 		t.showArchived = !t.showArchived
-	case "t", "T":
+	case "ctrl+t":
 		t.leave = "template"
-	case "a":
+	case "ctrl+a":
 		if sel != nil && !sel.Archived {
 			t.act(sel.Name, "archive", "Archiving")
 		}
-	case "r", "enter":
-		if sel != nil && sel.Archived {
-			t.act(sel.Name, "restore", "Restoring")
-		} else if sel != nil && k == "enter" {
-			t.say("That session is open in Rex: switch to " + sessionLabel(*sel) + " there.")
-		}
-	case "f":
+	case "ctrl+f":
 		if sel != nil {
 			t.act(sel.Name, "fork", "Forking")
 		}
-	case "s":
+	case "ctrl+s":
 		if sel != nil && !sel.Archived {
 			t.act(sel.Name, "summarize", "Summarizing")
 		}
-	case "x", "d":
+	case "ctrl+x":
 		if sel != nil {
 			t.confirm = sel.Name
+		}
+	default:
+		if len([]rune(k)) == 1 && k >= " " {
+			t.query += k
+			t.selected = "" // the best match
 		}
 	}
 }
@@ -316,7 +299,7 @@ func (t *tui) act(name, action, doing string) {
 			t.say(sRed + doing + " " + name + " failed: " + err.Error() + sOff)
 		} else {
 			t.say(map[string]string{
-				"archive":   "Archived " + name + ". It's paused and hidden from Rex; press r to restore it.",
+				"archive":   "Archived " + name + ". It's paused and out of Rex; type what it was about to find it again.",
 				"restore":   "Reopened " + name + ". It's back in Rex, with Claude picking up where it left off.",
 				"fork":      "Forking " + name + ". The copy appears in Rex in a few seconds, with Claude picking up from the same point.",
 				"delete":    "Deleted " + name + ".",
@@ -364,7 +347,7 @@ func (t *tui) frame(w, h int) string {
 			head += fmt.Sprintf("  ·  $%.2f of Claude", cost)
 		}
 		if !st.Claude.LoggedIn {
-			head += "  ·  " + sOff + sYellow + "Claude not signed in (press t)"
+			head += "  ·  " + sOff + sYellow + "Claude not signed in (^T)"
 		}
 		head += sOff
 	}
@@ -417,6 +400,24 @@ func (t *tui) frame(w, h int) string {
 	rows := t.rows()
 	si, sel := t.selectedRow(rows)
 
+	// The search box: the first thing you see, and where your typing goes.
+	bw := min(w-2, 96)
+	add(" " + sDim + "╭" + strings.Repeat("─", bw-2) + "╮" + sOff)
+	prompt := sCyan + " ❯ " + sOff
+	var text string
+	if t.query == "" {
+		text = prompt + sRev + " " + sOff + sDim + " What are you working on? Type to find a session, open or archived." + sOff
+	} else {
+		hint := "enter picks it up"
+		if t.noMatch {
+			hint = "no match yet"
+		}
+		text = prompt + sBold + t.query + sOff + sRev + " " + sOff + "  " + sDim + hint + sOff
+	}
+	add(" " + sDim + "│" + sOff + pad(text, bw-2) + sDim + "│" + sOff)
+	add(" " + sDim + "╰" + strings.Repeat("─", bw-2) + "╯" + sOff)
+	add("")
+
 	// Columns: marker, session, title (flexible), sandbox, machine, claude, when.
 	const cSess, cBox, cMach, cClaude, cWhen = 18, 12, 9, 15, 10
 	cTitle := w - (2 + cSess + cBox + cMach + cClaude + cWhen + 6)
@@ -442,7 +443,7 @@ func (t *tui) frame(w, h int) string {
 	shownArchivedHeader := false
 	if len(rows) == 0 {
 		if t.query != "" {
-			add(sDim + "  Nothing matches “" + t.query + "”." + sOff)
+			add(sDim + "  No sessions yet." + sOff)
 		} else if t.hiddenArchived() > 0 {
 			add(sDim + "  No open sessions. Press ⌘N on this host for a new one." + sOff)
 		} else {
@@ -490,7 +491,7 @@ func (t *tui) frame(w, h int) string {
 	}
 	if n := t.hiddenArchived(); n > 0 {
 		add("")
-		add(fmt.Sprintf(sDim+"  + %d archived  ·  h shows them  ·  / finds one by what you were doing"+sOff, n))
+		add(fmt.Sprintf(sDim+"  + %d archived  ·  type above to find one, or ^O to list them all"+sOff, n))
 	}
 
 	// Pad to put the details at the bottom.
@@ -515,25 +516,24 @@ func (t *tui) frame(w, h int) string {
 	switch {
 	case t.confirm != "":
 		foot = sYellow + " Delete " + t.confirm + " and everything in it? Press y to delete, anything else to keep it." + sOff
-	case t.searching:
-		foot = " What were you working on? " + t.query + sRev + " " + sOff + sDim + "   enter picks it up · esc to stop" + sOff
 	case t.message != "" && time.Since(t.msgAt) < 6*time.Second:
 		foot = " " + t.message
 	default:
-		keys := []string{"↑↓ select", "/ find"}
-		if sel != nil && sel.Archived {
-			keys = append(keys, "r reopen")
-		} else if sel != nil {
-			keys = append(keys, "a archive", "s summarize")
-		}
+		keys := []string{"↑↓", "enter " + map[bool]string{true: "reopen", false: "open"}[sel != nil && sel.Archived]}
 		if sel != nil {
-			keys = append(keys, "f fork", "x delete")
+			keys = append(keys, "^F fork")
+			if !sel.Archived {
+				keys = append(keys, "^A archive", "^S summarize")
+			}
+			keys = append(keys, "^X delete")
 		}
-		keys = append(keys, "h archived", "t template")
-		foot = sDim + " " + strings.Join(keys, "   ")
-		if t.query != "" {
-			foot += "  ·  filter: “" + t.query + "” (esc clears)"
+		if t.showArchived {
+			keys = append(keys, "^O hide archived")
+		} else {
+			keys = append(keys, "^O all")
 		}
+		keys = append(keys, "^T template", "tab settings")
+		foot = sDim + " " + strings.Join(keys, "  ")
 		foot += sOff
 	}
 	add(foot)

@@ -95,7 +95,7 @@ func (t *tui) setupLines(step, w int) []string {
 		add("")
 	}
 	item(3, "Sign in to Claude", "Makes a long-lived token for your sandboxes, so every session starts signed in.", "press enter")
-	add(" " + sDim + "Then press ⌘N on this host for a new session. Press t later to change what's in the template:" + sOff)
+	add(" " + sDim + "Then press ⌘N on this host for a new session. Press ^T later to change what's in the template:" + sOff)
 	add(" " + sDim + "tools, repositories, credentials." + sOff)
 	return out
 }
