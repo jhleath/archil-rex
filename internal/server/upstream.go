@@ -1,12 +1,10 @@
-package main
+package server
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,57 +12,6 @@ import (
 
 	"github.com/gorilla/websocket"
 )
-
-// dialRex opens a WebSocket to the Rex server listening on a Unix socket.
-func dialRex(ctx context.Context, sock, path, subprotocol string) (*websocket.Conn, error) {
-	d := websocket.Dialer{
-		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var nd net.Dialer
-			return nd.DialContext(ctx, "unix", sock)
-		},
-		HandshakeTimeout:  15 * time.Second,
-		Subprotocols:      []string{subprotocol},
-		EnableCompression: true,
-	}
-	ws, resp, err := d.DialContext(ctx, "ws://rex"+path, http.Header{})
-	if resp != nil && resp.Body != nil {
-		resp.Body.Close()
-	}
-	if err != nil {
-		return nil, err
-	}
-	ws.SetReadLimit(64 << 20)
-	return ws, nil
-}
-
-// probeRex checks that a Rex server answers a hello on the socket.
-func probeRex(ctx context.Context, sock string) error {
-	ws, err := dialRex(ctx, sock, controlPath, controlSubprotocol)
-	if err != nil {
-		return err
-	}
-	defer ws.Close()
-	hello := `{"type":"hello","client":{"kind":"cli","platform":"linux","name":"rex-dispatch","version":"0"},"api_revision":1}`
-	if err := ws.WriteMessage(websocket.TextMessage, []byte(hello)); err != nil {
-		return err
-	}
-	if dl, ok := ctx.Deadline(); ok {
-		_ = ws.SetReadDeadline(dl)
-	}
-	_, raw, err := ws.ReadMessage()
-	if err != nil {
-		return err
-	}
-	m, err := parseMsg(raw)
-	if err != nil {
-		return err
-	}
-	if t := m.str("type"); t != "welcome" {
-		return fmt.Errorf("expected welcome, got %q", t)
-	}
-	_ = ws.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-	return nil
-}
 
 // Upstream is one client's control connection to one Rex server: the lobby
 // or a backend. Requests are queued until the connection is up, and then

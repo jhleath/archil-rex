@@ -1,17 +1,10 @@
-package main
+package server
 
 import (
 	"context"
 	"encoding/json"
 	"time"
 )
-
-// Idle sandboxes are paused: when nobody has typed into one for a while
-// (-idle-pause) and no program in it reports that it's working. Claude Code
-// reports working while it runs a turn and while background shells it
-// started are still running. The connection to a paused sandbox survives, so
-// the session stays in Rex; the next request for it resumes the sandbox
-// first, which takes a couple of seconds.
 
 // isInput reports whether a request is someone using the session, as
 // opposed to a client looking at it.

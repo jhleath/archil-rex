@@ -45,6 +45,7 @@ archil-sandbox services delete rex-dispatch >/dev/null 2>&1 || true
 archil-sandbox services create rex-dispatch --dir /root $region_env \
     --env HOME=/root --env USER=root --env SHELL=/bin/bash --env LANG=C.UTF-8 \
     --env PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    -- /usr/local/bin/rex-dispatch -listen /root/.local/state/rex/run/server.sock -http "" \
+    -- /usr/local/bin/rex-dispatch -listen /root/.local/state/rex/run/server.sock \
+       -address "ssh://${REX_DISPATCH_SANDBOX:-rex-dispatch}.archil" \
        -archil /opt/archil-cli/bin/archil >/dev/null
 echo "  rex-dispatch is running."

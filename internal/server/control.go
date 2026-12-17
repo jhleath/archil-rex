@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/jhleath/archil-rex/internal/api"
 )
 
 // ClientConn is one client's control connection to the dispatcher. It is
@@ -514,7 +515,7 @@ func (c *ClientConn) onUpstreamEvent(u *Upstream, m msg) {
 		switch ev.str("type") {
 		case "session_created":
 			var p struct {
-				Session sessionSummary `json:"session"`
+				Session api.Session `json:"session"`
 			}
 			_ = json.Unmarshal(ev["payload"], &p)
 			if p.Session.SessionID != "" {

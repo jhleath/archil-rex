@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"context"
@@ -9,13 +9,6 @@ import (
 
 	"github.com/gorilla/websocket"
 )
-
-// Programs such as Claude Code tell Rex what they are doing with the Program
-// Status Protocol: working, blocked (waiting on the person), idle, done. A
-// watcher keeps a backend awake while any program in it is working, even with
-// no client connected, so that a long task isn't frozen when the person walks
-// away. Once nothing is working, the backend is let go as usual and the
-// machine pauses on its own.
 
 // statePriority orders program states for a one-word summary of a backend:
 // something working matters most, then something waiting on the person.

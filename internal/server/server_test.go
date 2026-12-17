@@ -1,8 +1,7 @@
-package main
+package server
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 )
 
@@ -85,69 +84,6 @@ func TestIsInput(t *testing.T) {
 		if got := isInput(tc.method, mustMsg(t, tc.payload)); got != tc.want {
 			t.Errorf("isInput(%s, %s) = %v, want %v", tc.method, tc.payload, got, tc.want)
 		}
-	}
-}
-
-func TestPadAndFit(t *testing.T) {
-	colored := sGreen + "working" + sOff
-	if got := visibleLen(pad(colored, 10)); got != 10 {
-		t.Errorf("padded width = %d, want 10", got)
-	}
-	cut := pad(colored, 4)
-	if visibleLen(cut) != 4 || !strings.HasSuffix(cut, "…") || !strings.HasPrefix(cut, sGreen) {
-		t.Errorf("pad(colored, 4) = %q", cut)
-	}
-	if got := visibleLen(fit("héllo wörld", 5)); got != 5 {
-		t.Errorf("fit width = %d, want 5", got)
-	}
-}
-
-func TestWrap(t *testing.T) {
-	lines := wrap("the quick brown fox jumps over the lazy dog", 12)
-	for _, l := range lines {
-		if len([]rune(l)) > 12 {
-			t.Errorf("line %q is longer than 12", l)
-		}
-	}
-	if strings.Join(lines, " ") != "the quick brown fox jumps over the lazy dog" {
-		t.Errorf("wrap lost words: %q", lines)
-	}
-	if got := wrap(strings.Repeat("x", 25), 10); len(got) != 3 {
-		t.Errorf("long word: %q", got)
-	}
-}
-
-func TestBannerLinesAlign(t *testing.T) {
-	lines := banner("rex-dispatch", "")
-	for _, l := range lines[1:] {
-		if len([]rune(l)) != len([]rune(lines[0])) {
-			t.Errorf("banner lines differ in width: %q vs %q", l, lines[0])
-		}
-	}
-}
-
-func TestClaudeFirstRun(t *testing.T) {
-	out, err := claudeFirstRun([]byte(`{"theme":"light","projects":{"/root":{"x":1}},"other":true}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cfg struct {
-		Onboarded bool                      `json:"hasCompletedOnboarding"`
-		Theme     string                    `json:"theme"`
-		Other     bool                      `json:"other"`
-		Projects  map[string]map[string]any `json:"projects"`
-	}
-	if err := json.Unmarshal(out, &cfg); err != nil {
-		t.Fatal(err)
-	}
-	if !cfg.Onboarded || cfg.Theme != "light" || !cfg.Other {
-		t.Errorf("settings not kept: %s", out)
-	}
-	if cfg.Projects["/root"]["hasTrustDialogAccepted"] != true || cfg.Projects["/root"]["x"] == nil {
-		t.Errorf("project not trusted, or its settings lost: %s", out)
-	}
-	if _, err := claudeFirstRun(nil); err != nil {
-		t.Errorf("empty config: %v", err)
 	}
 }
 

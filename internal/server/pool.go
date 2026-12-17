@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"context"
@@ -13,48 +13,35 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/jhleath/archil-rex/internal/api"
+	"github.com/jhleath/archil-rex/internal/archil"
 )
 
-// Backend is one machine running a Rex server. It holds at most one session:
-// every session the client creates gets a machine of its own.
-type Backend struct {
-	Name      string            `json:"name"`
-	Spare     bool              `json:"spare,omitempty"`
-	Ready     bool              `json:"ready"`
-	CreatedAt time.Time         `json:"created_at"`
-	Sessions  map[string]string `json:"sessions"` // session ID -> label
-
-	// An archived backend's sandbox is paused and its sessions are hidden
-	// from clients until it is restored.
-	Archived   bool       `json:"archived,omitempty"`
-	ArchivedAt *time.Time `json:"archived_at,omitempty"`
-	Summary    *Summary   `json:"summary,omitempty"`
-
-	m *Manager
-
-	provisioned chan struct{} // closed once provisioning ends
-	provErr     error
-
-	mu        sync.Mutex
-	sock      string    // local end of the ssh forward
-	fwd       *exec.Cmd // ssh -L process
-	fwdDone   chan struct{}
-	refs      int
-	idleTimer *time.Timer
-	watchStop chan struct{}
-	program   string // summary of program states, from the watcher
-	sumTimer  *time.Timer
-	lastInput time.Time  // when someone last typed into it
-	sleeping  bool       // paused for being idle; woken by the next request
-	wakeMu    sync.Mutex // one wake or idle pause at a time
-	template  bool       // the template machine itself: never spare, never retired
+// get returns a backend that holds sessions, by name.
+func (m *Manager) get(name string) (*Backend, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b := m.backends[name]
+	switch {
+	case b == nil:
+		return nil, fmt.Errorf("no sandbox named %s", name)
+	case b.template:
+		return nil, errors.New("that's the template")
+	case b.Spare:
+		return nil, errors.New("that's a spare")
+	case !b.Ready:
+		return nil, errors.New("that sandbox is still being made")
+	}
+	return b, nil
 }
 
 // Manager owns the set of backends, persists it, and keeps a pool of spares.
 type Manager struct {
 	cfg  *Config
-	prov Provider
+	prov *archil.Client
 	log  *slog.Logger
 
 	mu       sync.Mutex
@@ -62,6 +49,10 @@ type Manager struct {
 	order    []string // backend names in creation order
 	index    sync.Map // session/window/block ID -> backend name
 	kick     chan struct{}
+
+	// templateOpen is set while someone is in the template, which must not
+	// be paused under them.
+	templateOpen atomic.Bool
 
 	statusMu    sync.Mutex
 	statusCache map[string]string
@@ -83,7 +74,7 @@ type persisted struct {
 	Retiring []string `json:"retiring,omitempty"`
 }
 
-func NewManager(cfg *Config, prov Provider, log *slog.Logger) (*Manager, error) {
+func NewManager(cfg *Config, prov *archil.Client, log *slog.Logger) (*Manager, error) {
 	m := &Manager{cfg: cfg, prov: prov, log: log, backends: map[string]*Backend{}, retiring: map[string]bool{}, kick: make(chan struct{}, 1), readyCh: make(chan struct{})}
 	m.template = &Backend{
 		Name: prov.TemplateName(), Ready: true, template: true, m: m,
@@ -209,16 +200,11 @@ func (m *Manager) Learn(b *Backend, raw []byte) {
 	}
 }
 
-type sessionSummary struct {
-	SessionID string `json:"session_id"`
-	Label     string `json:"label"`
-}
-
 // Sessions lists every session across all backends, oldest backend first.
-func (m *Manager) Sessions() []sessionSummary {
+func (m *Manager) Sessions() []api.Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := []sessionSummary{}
+	out := []api.Session{}
 	for _, name := range m.order {
 		b := m.backends[name]
 		if b.Archived {
@@ -230,7 +216,7 @@ func (m *Manager) Sessions() []sessionSummary {
 		}
 		sort.Strings(ids)
 		for _, id := range ids {
-			out = append(out, sessionSummary{SessionID: id, Label: b.Sessions[id]})
+			out = append(out, api.Session{SessionID: id, Label: b.Sessions[id]})
 		}
 	}
 	return out
@@ -309,33 +295,6 @@ func (m *Manager) Template() *Backend {
 	return m.template
 }
 
-// clearSessions destroys every session on a Rex server. A connection has to
-// be attached to a session to destroy it.
-func clearSessions(ctx context.Context, sock string) error {
-	c, err := dialRexConn(ctx, sock)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	list, err := c.call("session.list", nil)
-	if err != nil {
-		return err
-	}
-	var l struct {
-		Sessions []sessionSummary `json:"sessions"`
-	}
-	_ = json.Unmarshal(mustJSON(list), &l)
-	for _, s := range l.Sessions {
-		if _, err := c.call("session.attach", map[string]any{"session_id": s.SessionID}); err != nil {
-			return fmt.Errorf("clearing %s: %w", s.SessionID, err)
-		}
-		if _, err := c.call("session.destroy", map[string]any{"session_id": s.SessionID}); err != nil {
-			return fmt.Errorf("clearing %s: %w", s.SessionID, err)
-		}
-	}
-	return nil
-}
-
 // forget removes b from the manager. Callers hold m.mu.
 func (m *Manager) forget(b *Backend) {
 	delete(m.backends, b.Name)
@@ -399,6 +358,12 @@ func (m *Manager) newBackend(spare bool) *Backend {
 		ctx, cancel := context.WithTimeout(context.Background(), m.cfg.ProvisionTimeout)
 		defer cancel()
 		m.log.Info("provisioning backend", "backend", b.Name, "spare", spare)
+		// Forking a running template would pause it anyway, more slowly.
+		if !m.templateOpen.Load() {
+			if err := m.prov.Pause(ctx, m.prov.Template); err != nil {
+				m.log.Warn("pausing the template", "err", err)
+			}
+		}
 		err := m.prov.Fork(ctx, b.Name)
 		forked := time.Now()
 		var sock string
@@ -568,223 +533,30 @@ func (m *Manager) Shutdown() {
 	}
 }
 
-// Acquire marks the backend in use and returns the socket of its Rex server,
-// waking the machine and starting the ssh forward when needed. Every
-// successful Acquire must be followed by a Release.
-func (b *Backend) Acquire(ctx context.Context) (string, error) {
-	select {
-	case <-b.provisioned:
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-	if b.provErr != nil {
-		return "", fmt.Errorf("provisioning %s: %w", b.Name, b.provErr)
-	}
-	b.mu.Lock()
-	b.refs++
-	if b.idleTimer != nil {
-		b.idleTimer.Stop()
-		b.idleTimer = nil
-	}
-	b.mu.Unlock()
-	sock, err := b.connect(ctx)
-	if err != nil {
-		b.ReleaseRef()
-		return "", err
-	}
-	return sock, nil
-}
-
-// ReleaseRef undoes Acquire. When nothing uses the backend for the idle
-// timeout, its ssh forward is closed so that the machine can go idle.
-func (b *Backend) ReleaseRef() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.refs--
-	if b.refs == 0 {
-		b.startIdleLocked()
-	}
-}
-
-func (b *Backend) startIdle() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.refs == 0 {
-		b.startIdleLocked()
-	}
-}
-
-func (b *Backend) startIdleLocked() {
-	if b.idleTimer != nil {
-		b.idleTimer.Stop()
-	}
-	b.idleTimer = time.AfterFunc(b.m.cfg.IdleTimeout, func() {
-		b.mu.Lock()
-		idle := b.refs == 0
-		b.mu.Unlock()
-		if idle {
-			b.m.log.Info("backend idle; closing its connection", "backend", b.Name)
-			b.stopForward()
-		}
-	})
-}
-
-func (b *Backend) forwardAlive() bool {
-	if b.fwd == nil {
-		return false
-	}
-	select {
-	case <-b.fwdDone:
-		return false
-	default:
-		return true
-	}
-}
-
-// connect makes sure the ssh forward to the backend's Rex server is up and
-// the server answers.
-func (b *Backend) connect(ctx context.Context) (string, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.forwardAlive() {
-		return b.sock, nil
-	}
-	if err := b.m.prov.Wake(ctx, b.Name); err != nil {
-		return "", err
-	}
-	sock := filepath.Join(b.m.cfg.StateDir, "fwd", b.Name+".sock")
-	_ = os.MkdirAll(filepath.Dir(sock), 0o700)
-	_ = os.Remove(sock)
-	args := []string{
-		"-N", "-T",
-		"-o", "ExitOnForwardFailure=yes",
-		"-o", "StreamLocalBindUnlink=yes",
-		"-o", "StreamLocalBindMask=0177",
-		"-o", "ServerAliveInterval=15",
-		"-o", "ServerAliveCountMax=3",
-		"-o", "ControlMaster=no",
-		"-o", "ControlPath=none",
-		"-o", "BatchMode=yes",
-		"-L", sock + ":" + b.m.cfg.RemoteSocket,
-		"--", b.m.prov.SSHDestination(b.Name),
-	}
-	cmd := exec.Command(b.m.cfg.SSH, args...)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("starting ssh to %s: %w", b.Name, err)
-	}
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-	}()
-	b.fwd, b.fwdDone, b.sock = cmd, done, sock
-
-	// Wait until the Rex server answers through the forward. A new fork's
-	// server may still be starting.
-	deadline := time.Now().Add(b.m.cfg.ConnectTimeout)
-	var lastErr error
-	for time.Now().Before(deadline) {
-		select {
-		case <-done:
-			b.fwd = nil
-			return "", fmt.Errorf("ssh to %s exited: %s", b.Name, strings.TrimSpace(stderr.String()))
-		case <-ctx.Done():
-			b.killForwardLocked()
-			return "", ctx.Err()
-		default:
-		}
-		if _, err := os.Stat(sock); err == nil {
-			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			lastErr = probeRex(pctx, sock)
-			cancel()
-			if lastErr == nil {
-				b.startWatchLocked()
-				return sock, nil
-			}
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	b.killForwardLocked()
-	return "", fmt.Errorf("rex server on %s did not answer: %v", b.Name, lastErr)
-}
-
-// startWatchLocked (re)starts the watcher on the current forward, so that it
-// sees every session the backend holds. Callers hold b.mu.
-func (b *Backend) startWatchLocked() {
-	if b.watchStop != nil {
-		close(b.watchStop)
-		b.watchStop = nil
-	}
-	if !b.m.cfg.KeepAwake || !b.forwardAlive() {
-		return
-	}
-	stop := make(chan struct{})
-	b.watchStop = stop
-	go b.watch(b.sock, stop)
-}
-
-func (b *Backend) stopForward() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.killForwardLocked()
-}
-
-func (b *Backend) killForwardLocked() {
-	if b.watchStop != nil {
-		close(b.watchStop)
-		b.watchStop = nil
-	}
-	if b.fwd != nil && b.fwd.Process != nil {
-		_ = b.fwd.Process.Kill()
-		<-b.fwdDone
-	}
-	b.fwd = nil
-	if b.sock != "" {
-		_ = os.Remove(b.sock)
-	}
-}
-
-type backendInfo struct {
-	Name       string           `json:"name"`
-	Spare      bool             `json:"spare"`
-	Ready      bool             `json:"ready"`
-	Connected  bool             `json:"connected"`
-	Machine    string           `json:"machine"` // running, paused, ... as the provider reports it
-	Program    string           `json:"program"` // working, blocked, done, idle, or empty if unknown
-	Template   bool             `json:"template,omitempty"`
-	Archived   bool             `json:"archived,omitempty"`
-	ArchivedAt *time.Time       `json:"archived_at,omitempty"`
-	Summary    *Summary         `json:"summary,omitempty"`
-	CreatedAt  time.Time        `json:"created_at"`
-	Sessions   []sessionSummary `json:"sessions"`
-}
-
-// Snapshot describes every backend, for the setup page.
-func (m *Manager) Snapshot() []backendInfo {
+// Snapshot describes every backend, for the dashboard.
+func (m *Manager) Snapshot() []api.Backend {
 	m.mu.Lock()
 	bs := make([]*Backend, 0, len(m.order))
-	out := make([]backendInfo, 0, len(m.order))
+	out := make([]api.Backend, 0, len(m.order))
 	for _, name := range m.order {
 		b := m.backends[name]
 		bs = append(bs, b)
-		info := backendInfo{Name: b.Name, Spare: b.Spare, Ready: b.Ready, CreatedAt: b.CreatedAt, Sessions: []sessionSummary{},
+		info := api.Backend{Name: b.Name, Spare: b.Spare, Ready: b.Ready, CreatedAt: b.CreatedAt, Sessions: []api.Session{},
 			Archived: b.Archived, ArchivedAt: b.ArchivedAt, Summary: b.Summary}
 		for id, label := range b.Sessions {
-			info.Sessions = append(info.Sessions, sessionSummary{SessionID: id, Label: label})
+			info.Sessions = append(info.Sessions, api.Session{SessionID: id, Label: label})
 		}
 		out = append(out, info)
 	}
 	m.mu.Unlock()
 	bs = append([]*Backend{m.template}, bs...)
 	m.mu.Lock()
-	tinfo := backendInfo{Name: m.template.Name, Ready: true, Template: true, Sessions: []sessionSummary{}}
+	tinfo := api.Backend{Name: m.template.Name, Ready: true, Template: true, Sessions: []api.Session{}}
 	for id, label := range m.template.Sessions {
-		tinfo.Sessions = append(tinfo.Sessions, sessionSummary{SessionID: id, Label: label})
+		tinfo.Sessions = append(tinfo.Sessions, api.Session{SessionID: id, Label: label})
 	}
 	m.mu.Unlock()
-	out = append([]backendInfo{tinfo}, out...)
+	out = append([]api.Backend{tinfo}, out...)
 	machines := m.machineStatuses()
 	for i, b := range bs {
 		b.mu.Lock()

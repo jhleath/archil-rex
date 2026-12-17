@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bytes"
@@ -12,12 +12,6 @@ import (
 
 	"github.com/gorilla/websocket"
 )
-
-// Terminal contents travel on a second WebSocket at /api/data. The client asks
-// for a ticket with the data.connect control request, opens /api/data, and
-// sends the ticket as its first binary message: one byte, then the ticket's
-// 16 bytes. After that the stream is opaque to us. The dispatcher remembers
-// which backend issued each ticket and splices the stream through to it.
 
 type ticketInfo struct {
 	backend  *Backend

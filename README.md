@@ -141,9 +141,8 @@ Each sandbox runs a real Rex server, so everything Rex does works as usual.
 | `-keep-awake` | `true` | Keep a sandbox awake while a program in it reports it is working |
 | `-session-command` | `claude` | What a new session's first tab runs; the tab closes when it exits |
 | `-dashboard` | `true` | List the `rex-dispatch` dashboard session |
-| `-http` | `127.0.0.1:7298` | A status and sign-in web page (empty turns it off) |
-| `-http-token` | | Token the web page asks for; generated when `-http` isn't a loopback address |
 | `-listen` | `STATE_DIR/rex.sock` | Socket Rex connects to |
+| `-address` | the `-listen` socket | What the dashboard tells people to enter in Add Host… |
 | `-state-dir` | `~/.local/state/rex-dispatch` | State, sockets, and the lobby |
 | `-archil` | `archil` | The Archil CLI |
 | `-archil-profile` | | Archil profile to use |
@@ -159,9 +158,23 @@ Each sandbox runs a real Rex server, so everything Rex does works as usual.
   sign-in, and lives only in the `rex-dispatch` sandbox.
 - The Claude token is kept in `STATE_DIR/setup.json` (mode 0600), and in
   each sandbox at `/etc/profile.d/claude-code-token.sh`.
-- The web page listens on `127.0.0.1` by default and refuses requests from
-  other web pages. On any other address it requires a token. The hosted
-  install turns it off.
+- The dashboard talks to rex-dispatch over `STATE_DIR/http.sock`, which is
+  also readable only by its owner.
+
+## Code
+
+| | |
+| --- | --- |
+| `cmd/rex-dispatch` | The command: flags, and its subcommands |
+| `internal/server` | The Rex server that sends each session to its own sandbox; [`doc.go`](internal/server/doc.go) is a map of it |
+| `internal/dashboard` | The dashboard in the `rex-dispatch` session, and `rex-dispatch status` |
+| `internal/api` | What the dashboard and the server say to each other |
+| `internal/archil` | The Archil CLI: fork, wake, pause, delete |
+| `internal/helper` | What runs inside the template: Claude sign-in, and opening Claude there |
+| `internal/banner` | The block-letter banner |
+| `install.sh`, `scripts/server-install.sh` | The hosted install |
+
+`make` builds it, `make test` tests it, and `make dist` builds release binaries.
 
 ## Status
 

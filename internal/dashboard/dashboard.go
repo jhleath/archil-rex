@@ -1,0 +1,516 @@
+package dashboard
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jhleath/archil-rex/internal/api"
+	"golang.org/x/term"
+)
+
+const (
+	sBold, sDim, sRev  = "\x1b[1m", "\x1b[2m", "\x1b[7m"
+	sGreen, sYellow    = "\x1b[32m", "\x1b[33m"
+	sRed, sCyan, sOff  = "\x1b[31m", "\x1b[36m", "\x1b[0m"
+	clearToEOL, homeTo = "\x1b[K", "\x1b[H"
+)
+
+type tui struct {
+	client *api.Client
+	fd     int
+
+	mu      sync.Mutex
+	st      *api.Status
+	stErr   error
+	busy    map[string]string // backend -> what's happening to it
+	message string
+	msgAt   time.Time
+
+	selected  string // backend name
+	query     string
+	searching bool
+	view      string // "" for sandboxes, or "settings"
+	confirm   string // backend awaiting a yes to delete, or "signout"
+	leave     string // set by a key: what to open in this terminal
+	lastFrame string
+	changed   chan struct{}
+}
+
+func runTUI(client *api.Client) int {
+	signal.Ignore(os.Interrupt)
+	t := &tui{client: client, fd: int(os.Stdin.Fd()), busy: map[string]string{}, changed: make(chan struct{}, 1)}
+	go t.fetchLoop()
+	for {
+		raw, rawErr := term.MakeRaw(t.fd)
+		fmt.Print("\x1b[?25l\x1b[2J")
+		t.lastFrame = ""
+		what := t.loop()
+		if rawErr == nil {
+			_ = term.Restore(t.fd, raw)
+		}
+		fmt.Print("\x1b[H\x1b[2J\x1b[?25h")
+		if what == "archil-login" {
+			t.mu.Lock()
+			var cmd []string
+			if t.st != nil {
+				cmd = t.st.Options.Archil
+			}
+			t.mu.Unlock()
+			archilLogin(client, cmd)
+		} else {
+			openTemplate(client, what)
+		}
+		t.refresh()
+	}
+}
+
+func (t *tui) refresh() {
+	select {
+	case t.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (t *tui) fetchLoop() {
+	tick := time.NewTicker(2 * time.Second)
+	for {
+		st, err := t.fetch()
+		t.mu.Lock()
+		if err == nil {
+			t.st = st
+		}
+		t.stErr = err
+		t.mu.Unlock()
+		t.redraw()
+		select {
+		case <-tick.C:
+		case <-t.changed:
+		}
+	}
+}
+
+func (t *tui) fetch() (*api.Status, error) {
+	return t.client.Status()
+}
+
+// redrawMu serializes drawing, which happens from the key loop and the
+// fetcher.
+var redrawMu sync.Mutex
+
+func (t *tui) redraw() {
+	redrawMu.Lock()
+	defer redrawMu.Unlock()
+	w, h, err := term.GetSize(t.fd)
+	if err != nil || w < 20 || h < 5 {
+		w, h = 100, 30
+	}
+	t.mu.Lock()
+	frame := t.frame(w, h)
+	t.mu.Unlock()
+	if frame == t.lastFrame {
+		return
+	}
+	t.lastFrame = frame
+	os.Stdout.WriteString(homeTo + frame + "\x1b[J")
+}
+
+// loop handles keys until the person asks to open the template or sign in,
+// and says which.
+func (t *tui) loop() string {
+	t.redraw()
+	for {
+		keys := readKeys(t.fd, 500*time.Millisecond)
+		for _, k := range keys {
+			t.handle(k)
+			t.mu.Lock()
+			what := t.leave
+			t.leave = ""
+			t.mu.Unlock()
+			if what != "" {
+				return what
+			}
+		}
+		t.redraw()
+	}
+}
+
+// handle acts on one key.
+func (t *tui) handle(k string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rows := t.rows()
+	i, sel := t.selectedRow(rows)
+	move := func(d int) {
+		if len(rows) == 0 {
+			return
+		}
+		i = (i + d + len(rows)) % len(rows)
+		t.selected = rows[i].Name
+	}
+
+	if t.confirm != "" {
+		name := t.confirm
+		t.confirm = ""
+		yes := k == "y" || k == "Y"
+		switch {
+		case name == "signout" && yes:
+			t.post("/api/logout", map[string]any{}, "Signed out. New sandboxes won't be signed in to Claude.")
+		case name == "signout":
+		case yes:
+			t.act(name, "delete", "Deleting")
+		default:
+			t.say("Kept " + name + ".")
+		}
+		return
+	}
+	if k == "tab" || (!t.searching && (k == "1" || k == "2")) {
+		switch {
+		case k == "1":
+			t.view = ""
+		case k == "2":
+			t.view = "settings"
+		case t.view == "":
+			t.view = "settings"
+		default:
+			t.view = ""
+		}
+		t.searching = false
+		return
+	}
+	if t.view == "" && t.setupStep() != 0 {
+		switch step := t.setupStep(); {
+		case k == "enter" && step == 1:
+			t.leave = "archil-login"
+		case (k == "enter" || k == "r") && step == 2 && t.st.Setup.Template == "failed":
+			t.post("/api/template/retry", map[string]any{}, "Trying again.")
+		case k == "enter" && step == 3:
+			t.leave = "login"
+		}
+		return
+	}
+	if t.view == "settings" {
+		spares := 0
+		loggedIn := false
+		if t.st != nil {
+			spares, loggedIn = t.st.Options.Spares, t.st.Claude.LoggedIn
+		}
+		switch k {
+		case "l", "L":
+			t.leave = "login"
+		case "t", "T":
+			t.leave = "template"
+		case "o", "O":
+			if loggedIn {
+				t.confirm = "signout"
+			}
+		case "+", "=":
+			t.post("/api/settings", map[string]any{"spares": spares + 1}, fmt.Sprintf("Keeping %d spares ready.", spares+1))
+		case "-", "_":
+			n := max(0, spares-1)
+			t.post("/api/settings", map[string]any{"spares": n}, fmt.Sprintf("Keeping %d spares ready.", n))
+		}
+		return
+	}
+	if t.searching {
+		switch k {
+		case "esc":
+			t.searching, t.query = false, ""
+		case "enter":
+			t.searching = false
+		case "backspace":
+			if r := []rune(t.query); len(r) > 0 {
+				t.query = string(r[:len(r)-1])
+			}
+		case "up":
+			move(-1)
+		case "down":
+			move(1)
+		default:
+			if len([]rune(k)) == 1 && k >= " " {
+				t.query += k
+			}
+		}
+		return
+	}
+	switch k {
+	case "up", "k":
+		move(-1)
+	case "down", "j":
+		move(1)
+	case "/":
+		t.searching = true
+	case "esc":
+		t.query = ""
+	case "t", "T":
+		t.leave = "template"
+	case "a":
+		if sel != nil && !sel.Archived {
+			t.act(sel.Name, "archive", "Archiving")
+		}
+	case "r", "enter":
+		if sel != nil && sel.Archived {
+			t.act(sel.Name, "restore", "Restoring")
+		} else if sel != nil && k == "enter" {
+			t.say("That session is open in Rex: switch to " + sessionLabel(*sel) + " there.")
+		}
+	case "s":
+		if sel != nil && !sel.Archived {
+			t.act(sel.Name, "summarize", "Summarizing")
+		}
+	case "x", "d":
+		if sel != nil {
+			t.confirm = sel.Name
+		}
+	}
+}
+
+// post sends a settings change in the background. Callers hold t.mu.
+func (t *tui) post(path string, body any, done string) {
+	go func() {
+		err := t.client.Post(path, body, nil)
+		t.mu.Lock()
+		if err != nil {
+			t.say(sRed + err.Error() + sOff)
+		} else {
+			t.say(done)
+		}
+		t.mu.Unlock()
+		t.refresh()
+	}()
+}
+
+func (t *tui) say(s string) {
+	t.message, t.msgAt = s, time.Now()
+}
+
+// act runs an action in the background. Callers hold t.mu.
+func (t *tui) act(name, action, doing string) {
+	if t.busy[name] != "" {
+		return
+	}
+	t.busy[name] = doing + "…"
+	go func() {
+		err := t.client.Post(api.BackendActionPath(name, action), nil, nil)
+		t.mu.Lock()
+		delete(t.busy, name)
+		if err != nil {
+			t.say(sRed + doing + " " + name + " failed: " + err.Error() + sOff)
+		} else {
+			t.say(map[string]string{
+				"archive":   "Archived " + name + ". It's paused and hidden from Rex; press r to restore it.",
+				"restore":   "Restored " + name + ". It's back in Rex.",
+				"delete":    "Deleted " + name + ".",
+				"summarize": "Updated the summary.",
+			}[action])
+		}
+		t.mu.Unlock()
+		t.refresh()
+	}()
+	t.refresh()
+}
+
+// frame draws the whole screen. Callers hold t.mu.
+func (t *tui) frame(w, h int) string {
+	var lines []string
+	add := func(s string) { lines = append(lines, fit(s, w)) }
+
+	st := t.st
+	tab := func(name string, on bool) string {
+		if on {
+			return sRev + sBold + " " + name + " " + sOff
+		}
+		return sDim + " " + name + " " + sOff
+	}
+	head := " " + tab("Sandboxes", t.view == "") + " " + tab("Settings", t.view == "settings")
+	if st != nil {
+		nActive, nArchived, nSpare := 0, 0, 0
+		tmpl := ""
+		for _, b := range st.Backends {
+			switch {
+			case b.Template:
+				tmpl = b.Machine
+			case b.Spare:
+				nSpare++
+			case b.Archived:
+				nArchived++
+			case b.Ready:
+				nActive++
+			}
+		}
+		head += fmt.Sprintf(sDim+"  ·  %d open  ·  %d archived  ·  %d spare ready  ·  template %s", nActive, nArchived, nSpare, orDash(tmpl))
+		if !st.Claude.LoggedIn {
+			head += "  ·  " + sOff + sYellow + "Claude not signed in (press t)"
+		}
+		head += sOff
+	}
+	add(head)
+	if t.stErr != nil {
+		add(" " + sRed + "Can't reach rex-dispatch: " + t.stErr.Error() + sOff)
+	} else {
+		add("")
+	}
+
+	if t.view == "settings" {
+		for _, l := range t.settingsLines(w) {
+			add(l)
+		}
+		for len(lines) < h-1 {
+			add("")
+		}
+		foot := sDim + " tab sandboxes  ·  l sign in  ·  o sign out  ·  t template  ·  + − spares" + sOff
+		switch {
+		case t.confirm == "signout":
+			foot = sYellow + " Sign out? New sandboxes won't be signed in to Claude. Press y to sign out, anything else to stay." + sOff
+		case t.message != "" && time.Since(t.msgAt) < 6*time.Second:
+			foot = " " + t.message
+		}
+		add(foot)
+		if len(lines) > h {
+			lines = lines[:h]
+		}
+		return strings.Join(lines, clearToEOL+"\r\n")
+	}
+
+	if step := t.setupStep(); step != 0 {
+		for _, l := range t.setupLines(step, w) {
+			add(l)
+		}
+		for len(lines) < h-1 {
+			add("")
+		}
+		foot := sDim + " tab settings" + sOff
+		if t.message != "" && time.Since(t.msgAt) < 6*time.Second {
+			foot = " " + t.message
+		}
+		add(foot)
+		if len(lines) > h {
+			lines = lines[:h]
+		}
+		return strings.Join(lines, clearToEOL+"\r\n")
+	}
+
+	rows := t.rows()
+	si, sel := t.selectedRow(rows)
+
+	// Columns: marker, session, title (flexible), sandbox, machine, claude, when.
+	const cSess, cBox, cMach, cClaude, cWhen = 18, 12, 9, 15, 10
+	cTitle := w - (2 + cSess + cBox + cMach + cClaude + cWhen + 6)
+	if cTitle < 10 {
+		cTitle = 10
+	}
+	row := func(mark, sess, title, box, mach, claude, when string) string {
+		return mark + pad(sess, cSess) + " " + pad(title, cTitle) + " " + pad(box, cBox) + " " +
+			pad(mach, cMach) + " " + pad(claude, cClaude) + " " + pad(when, cWhen)
+	}
+	add(sDim + row("  ", "SESSION", "WHAT", "SANDBOX", "MACHINE", "CLAUDE", "") + sOff)
+
+	detailLines := 9
+	room := h - len(lines) - detailLines - 2
+	if room < 3 {
+		room = 3
+	}
+	// Scroll so the selection is visible.
+	start := 0
+	if si >= room {
+		start = si - room + 1
+	}
+	shownArchivedHeader := false
+	if len(rows) == 0 {
+		if t.query != "" {
+			add(sDim + "  Nothing matches “" + t.query + "”." + sOff)
+		} else {
+			add(sDim + "  No sessions yet. Press ⌘N on this host for a session in a fresh sandbox." + sOff)
+		}
+	}
+	for i := start; i < len(rows) && i < start+room; i++ {
+		b := rows[i]
+		if b.Archived && !shownArchivedHeader {
+			shownArchivedHeader = true
+			if i > 0 {
+				add("")
+			}
+			add(sDim + "  ARCHIVED" + sOff)
+		}
+		title := ""
+		if b.Summary != nil {
+			title = b.Summary.Title
+			if title == "" {
+				title = b.Summary.FirstPrompt
+			}
+		}
+		title = oneLine(title)
+		mach := orDash(b.Machine)
+		claude := claudeState(b.Program)
+		when := ago(b.CreatedAt)
+		if b.Archived {
+			claude = sDim + "—" + sOff
+			when = ago(archivedAt(b))
+		}
+		if busy := t.busy[b.Name]; busy != "" {
+			claude = sCyan + busy + sOff
+		} else if mach == "running" {
+			mach = sGreen + mach + sOff
+		}
+		mark := "  "
+		line := row(mark, sessionLabel(b), title, b.Name, mach, claude, when)
+		if i == si {
+			line = sBold + "▸ " + sOff + sBold + strings.TrimPrefix(line, "  ") + sOff
+		} else if b.Archived {
+			line = sDim + strings.ReplaceAll(line, sOff, sOff+sDim) + sOff
+		}
+		add(line)
+	}
+
+	// Pad to put the details at the bottom.
+	for len(lines) < h-detailLines-1 {
+		add("")
+	}
+	add(sDim + strings.Repeat("─", w) + sOff)
+	var detail []string
+	if sel != nil {
+		detail = t.details(*sel, w)
+	}
+	for i := 0; i < detailLines-1; i++ {
+		if i < len(detail) {
+			add(detail[i])
+		} else {
+			add("")
+		}
+	}
+
+	// The last line: what you can do, or what's happening.
+	var foot string
+	switch {
+	case t.confirm != "":
+		foot = sYellow + " Delete " + t.confirm + " and everything in it? Press y to delete, anything else to keep it." + sOff
+	case t.searching:
+		foot = " / " + t.query + sRev + " " + sOff + sDim + "   enter to keep · esc to clear" + sOff
+	case t.message != "" && time.Since(t.msgAt) < 6*time.Second:
+		foot = " " + t.message
+	default:
+		keys := []string{"tab settings", "↑↓ select", "/ search"}
+		if sel != nil && sel.Archived {
+			keys = append(keys, "r restore")
+		} else if sel != nil {
+			keys = append(keys, "a archive", "s summarize")
+		}
+		if sel != nil {
+			keys = append(keys, "x delete")
+		}
+		keys = append(keys, "t template")
+		foot = sDim + " " + strings.Join(keys, "  ·  ")
+		if t.query != "" {
+			foot += "  ·  filter: “" + t.query + "” (esc clears)"
+		}
+		foot += sOff
+	}
+	add(foot)
+	for len(lines) > h {
+		lines = lines[:h]
+	}
+	return strings.Join(lines, clearToEOL+"\r\n")
+}

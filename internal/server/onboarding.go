@@ -1,21 +1,16 @@
-package main
+package server
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"os/exec"
-	"strings"
 	"sync"
 	"time"
-)
 
-// First run. Before rex-dispatch can make sandboxes it needs to be signed
-// in to Archil, and it needs a template. The dashboard walks the person
-// through both, then through signing in to Claude.
+	"github.com/jhleath/archil-rex/internal/api"
+	"github.com/jhleath/archil-rex/internal/archil"
+)
 
 // templateInstall runs in a new template, as root.
 const templateInstall = `set -e
@@ -55,79 +50,24 @@ func (o *onboarding) logf(format string, args ...any) {
 	}
 }
 
-func (o *onboarding) view() map[string]any {
+func (o *onboarding) view() api.Setup {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	tail := o.log
 	if len(tail) > 12 {
 		tail = tail[len(tail)-12:]
 	}
-	return map[string]any{
-		"archil":   o.archil,
-		"template": o.template,
-		"log":      append([]string(nil), tail...),
-		"error":    o.err,
-	}
-}
-
-// signedIn reports whether the Archil CLI has working credentials.
-func (a *ArchilProvider) signedIn(ctx context.Context) bool {
-	_, err := a.run(ctx, "whoami")
-	return err == nil
-}
-
-// exists reports whether a sandbox exists.
-func (a *ArchilProvider) exists(ctx context.Context, name string) (bool, error) {
-	_, err := a.status(ctx, name)
-	if err == nil {
-		return true, nil
-	}
-	if msg := strings.ToLower(err.Error()); strings.Contains(msg, "not found") || strings.Contains(msg, "no sandbox found") {
-		return false, nil
-	}
-	return false, err
-}
-
-// runStreaming runs an archil command and logs each line it prints.
-func (a *ArchilProvider) runStreaming(ctx context.Context, logf func(string, ...any), args ...string) error {
-	if a.Profile != "" {
-		args = append([]string{"--profile", a.Profile}, args...)
-	}
-	cmd := exec.CommandContext(ctx, a.CLI, args...)
-	pr, pw := io.Pipe()
-	cmd.Stdout, cmd.Stderr = pw, pw
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	done := make(chan struct{})
-	go func() {
-		sc := bufio.NewScanner(pr)
-		sc.Buffer(make([]byte, 64<<10), 1<<20)
-		for sc.Scan() {
-			if line := strings.TrimSpace(ansiPattern.ReplaceAllString(sc.Text(), "")); line != "" {
-				logf("  %s", line)
-			}
-		}
-		close(done)
-	}()
-	err := cmd.Wait()
-	pw.Close()
-	<-done
-	return err
+	return api.Setup{Archil: o.archil, Template: o.template, Log: append([]string(nil), tail...), Error: o.err}
 }
 
 // check looks at where setup stands, and starts building the template when
 // that's the next step. It reports whether everything is ready.
 func (d *Dispatcher) check(ctx context.Context) bool {
-	a, ok := d.mgr.prov.(*ArchilProvider)
-	if !ok {
-		d.mgr.SetReady()
-		return true
-	}
+	a := d.mgr.prov
 	o := d.onb
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	signed := a.signedIn(cctx)
+	signed := a.SignedIn(cctx)
 	o.mu.Lock()
 	o.archil = signed
 	building := o.template == "building"
@@ -135,7 +75,7 @@ func (d *Dispatcher) check(ctx context.Context) bool {
 	if !signed || building {
 		return false
 	}
-	have, err := a.exists(cctx, a.Template)
+	have, err := a.Exists(cctx, a.Template)
 	if err != nil {
 		d.log.Warn("checking for the template", "err", err)
 		o.mu.Lock()
@@ -149,8 +89,8 @@ func (d *Dispatcher) check(ctx context.Context) bool {
 		o.mu.Unlock()
 		// A template from an earlier install may already hold a Claude
 		// token: use it rather than asking for another.
-		if d.setup != nil && !d.setup.signedIn() {
-			d.setup.adoptToken(ctx)
+		if d.claude != nil && !d.claude.signedIn() {
+			d.claude.adoptToken(ctx)
 		}
 		d.mgr.SetReady()
 		return true
@@ -170,7 +110,7 @@ func (d *Dispatcher) check(ctx context.Context) bool {
 }
 
 // buildTemplate makes the template sandbox.
-func (d *Dispatcher) buildTemplate(a *ArchilProvider) {
+func (d *Dispatcher) buildTemplate(a *archil.Client) {
 	o := d.onb
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
@@ -182,7 +122,7 @@ func (d *Dispatcher) buildTemplate(a *ArchilProvider) {
 	}
 	start := time.Now()
 	o.logf("Creating the sandbox %s…", a.Template)
-	if _, err := a.run(ctx, "sandbox", "create", a.Template, "--vcpu-count", "4", "--mem-size-mib", "8192",
+	if _, err := a.Run(ctx, "sandbox", "create", a.Template, "--vcpu-count", "4", "--mem-size-mib", "8192",
 		"--idle-ttl-seconds", "1800", "-o", "json"); err != nil {
 		fail(err)
 		return
@@ -194,7 +134,7 @@ func (d *Dispatcher) buildTemplate(a *ArchilProvider) {
 		_ = a.Delete(dctx, a.Template)
 		fail(err)
 	}
-	if err := a.runStreaming(ctx, o.logf, "sandbox", "run", a.Template, "--", "bash", "-lc", templateInstall); err != nil {
+	if err := a.RunStreaming(ctx, o.logf, "sandbox", "run", a.Template, "--", "bash", "-lc", templateInstall); err != nil {
 		discard(fmt.Errorf("installing in the template: %w", err))
 		return
 	}
@@ -206,8 +146,12 @@ func (d *Dispatcher) buildTemplate(a *ArchilProvider) {
 	}
 	t.ReleaseRef()
 	t.stopForward()
-	// Leave it running: the first forks are quicker from a template that
-	// isn't busy pausing, and Archil pauses it once it's idle.
+	// Forks of a paused sandbox take seconds; forking a running one makes
+	// Archil pause it first, which takes much longer.
+	o.logf("Pausing the template, so copies of it are quick…")
+	if err := a.Pause(ctx, a.Template); err != nil {
+		d.log.Warn("pausing the template", "err", err)
+	}
 	o.logf("The template is ready (%s).", time.Since(start).Round(time.Second))
 	o.mu.Lock()
 	o.template = "ready"
@@ -230,18 +174,14 @@ func (d *Dispatcher) onboard(ctx context.Context) {
 // serveArchilSignedIn is called after `archil login` finishes in the
 // dashboard: let ssh reach sandboxes, then go on with setup.
 func (d *Dispatcher) serveArchilSignedIn(w http.ResponseWriter, r *http.Request) {
-	a, ok := d.mgr.prov.(*ArchilProvider)
-	if !ok {
-		writeJSON(w, map[string]any{})
-		return
-	}
+	a := d.mgr.prov
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
-	if !a.signedIn(ctx) {
+	if !a.SignedIn(ctx) {
 		writeJSON(w, map[string]any{"error": "Archil sign-in didn't finish"})
 		return
 	}
-	if _, err := a.run(ctx, "sandbox", "ssh-config", "--install"); err != nil {
+	if _, err := a.Run(ctx, "sandbox", "ssh-config", "--install"); err != nil {
 		writeJSON(w, map[string]any{"error": err.Error()})
 		return
 	}

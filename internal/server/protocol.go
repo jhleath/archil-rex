@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bytes"
@@ -6,16 +6,6 @@ import (
 	"regexp"
 	"strconv"
 )
-
-// The Rex control protocol (rex.control.v1) is JSON over a WebSocket at
-// /api/control. The client sends "hello", the server answers "welcome", and
-// then the client sends "request" messages that the server answers with
-// "response" messages carrying the same id. The server also pushes "event"
-// messages. Responses and events carry a per-connection "seq": events count
-// up from 1, and a response carries the seq of the last event sent before it.
-//
-// Messages are handled as raw maps so that fields this program doesn't know
-// about pass through untouched.
 
 const (
 	controlSubprotocol = "rex.control.v1"

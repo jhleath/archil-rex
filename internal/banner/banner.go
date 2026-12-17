@@ -1,4 +1,6 @@
-package main
+// Package banner draws "rex-dispatch" in block letters, for the first thing
+// people see in the dashboard and the template.
+package banner
 
 import "strings"
 
@@ -19,7 +21,7 @@ var bannerFont = map[rune][3]string{
 }
 
 // banner renders text in the block font, each line indented by indent.
-func banner(text, indent string) []string {
+func Lines(text, indent string) []string {
 	var rows [3]strings.Builder
 	for i, r := range text {
 		g, ok := bannerFont[r]
@@ -37,8 +39,14 @@ func banner(text, indent string) []string {
 }
 
 // bannerText is the banner with a tagline, ready to print.
-func bannerText() string {
-	lines := banner("rex-dispatch", "  ")
+func Text() string {
+	lines := Lines("rex-dispatch", "  ")
 	return "\n" + sCyan + strings.Join(lines, "\n") + sOff + "\n" +
 		sDim + "  every Rex session in a sandbox of its own" + sOff + "\n\n"
 }
+
+const (
+	sCyan = "\x1b[36m"
+	sDim  = "\x1b[2m"
+	sOff  = "\x1b[0m"
+)
