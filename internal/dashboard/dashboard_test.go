@@ -42,8 +42,8 @@ func TestFindBySentence(t *testing.T) {
 	}
 	for q, want := range map[string]string{
 		"the thing where I was fixing the auth tests": "auth",
-		"checking out code":                          "checkout",
-		"why was it so slow":                         "perf",
+		"checking out code":                           "checkout",
+		"why was it so slow":                          "perf",
 	} {
 		words := queryWords(q)
 		best, bestN := "", 0

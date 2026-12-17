@@ -33,7 +33,7 @@ type tui struct {
 	selected     string // backend name
 	query        string
 	showArchived bool
-	noMatch      bool // the search matches nothing (yet), so everything is listed
+	noMatch      bool   // the search matches nothing (yet), so everything is listed
 	view         string // "" for sandboxes, or "settings"
 	confirm      string // backend awaiting a yes to delete, or "signout"
 	leave        string // set by a key: what to open in this terminal
