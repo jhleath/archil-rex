@@ -230,7 +230,7 @@ func (c *ClientConn) handleRequest(m msg, raw []byte) {
 	p := m.payload()
 	switch method {
 	case "session.list":
-		c.send(okResponse(id, map[string]any{"sessions": c.d.mgr.Sessions()}))
+		c.send(okResponse(id, map[string]any{"sessions": c.d.sessions()}))
 		return
 	case "session.attach_all":
 		c.hook(id, c.fillSessions(func(payload msg) msg { return payload }))
@@ -350,7 +350,7 @@ func (c *ClientConn) fillSessions(pick func(payload msg) msg) func(msg) bool {
 		if target == nil {
 			return true
 		}
-		b, _ := json.Marshal(c.d.mgr.Sessions())
+		b, _ := json.Marshal(c.d.sessions())
 		target["sessions"] = b
 		return true
 	}
@@ -392,7 +392,7 @@ func (c *ClientConn) handleBootstrap(id string, m msg, p msg) {
 			payload := r.payload()
 			var all msg
 			if json.Unmarshal(payload["attach_all"], &all) == nil && all != nil {
-				b, _ := json.Marshal(c.d.mgr.Sessions())
+				b, _ := json.Marshal(c.d.sessions())
 				all["sessions"] = b
 				payload["attach_all"], _ = json.Marshal(all)
 			}
@@ -440,6 +440,13 @@ func (c *ClientConn) handleBootstrap(id string, m msg, p msg) {
 }
 
 func (c *ClientConn) handleCreate(id, method string, raw []byte, p msg) {
+	if cmd := c.d.cfg.SessionCommand; cmd != "" {
+		if changed, ok := withStartCommand(p, cmd); ok {
+			m, _ := parseMsg(raw)
+			m.setPayload(changed)
+			raw, _ = json.Marshal(m)
+		}
+	}
 	b := c.d.mgr.Claim()
 	label := p.str("label")
 	c.hook(id, func(r msg) bool {
@@ -465,7 +472,7 @@ func (c *ClientConn) onUpstreamResponse(u *Upstream, method, id string, m msg) {
 	h := c.hooks[id]
 	delete(c.hooks, id)
 	c.mu.Unlock()
-	if method == "data.connect" && u.backend != nil {
+	if method == "data.connect" {
 		c.d.tickets.remember(m, u)
 	}
 	if h != nil && !h(m) {
@@ -516,4 +523,49 @@ func (c *ClientConn) onUpstreamEvent(u *Upstream, m msg) {
 		}
 	}
 	c.send(m)
+}
+
+// withStartCommand makes the first terminal of a new session run command,
+// through a login shell, and leaves a shell behind when it exits. A terminal
+// that already has a command keeps it.
+func withStartCommand(p msg, command string) (msg, bool) {
+	var windows []map[string]any
+	if json.Unmarshal(p["initial_windows"], &windows) != nil || len(windows) == 0 {
+		return nil, false
+	}
+	var first func(node map[string]any) map[string]any
+	first = func(node map[string]any) map[string]any {
+		if blk, ok := node["block"].(map[string]any); ok {
+			return blk
+		}
+		if split, ok := node["split"].(map[string]any); ok {
+			if before, ok := split["before"].(map[string]any); ok {
+				return first(before)
+			}
+		}
+		return nil
+	}
+	layout, _ := windows[0]["layout"].(map[string]any)
+	if layout == nil {
+		return nil, false
+	}
+	blk := first(layout)
+	if blk == nil || blk["flavor"] != "com.superlogical.terminal.shell" {
+		return nil, false
+	}
+	opts, _ := blk["options"].(map[string]any)
+	if opts == nil {
+		opts = map[string]any{}
+	}
+	if _, has := opts["command"]; has {
+		return nil, false
+	}
+	opts["command"] = []string{"bash", "-lc", command + "; exec bash -l"}
+	blk["options"] = opts
+	out := msg{}
+	for k, v := range p {
+		out[k] = v
+	}
+	out["initial_windows"], _ = json.Marshal(windows)
+	return out, true
 }

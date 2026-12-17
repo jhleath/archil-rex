@@ -1,0 +1,315 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+const dashboardLabel = "sandboxes"
+
+// callRex sends one request to a Rex server and returns the response.
+func callRex(ctx context.Context, sock, method string, payload any) (msg, error) {
+	ws, err := dialRex(ctx, sock, controlPath, controlSubprotocol)
+	if err != nil {
+		return nil, err
+	}
+	defer ws.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = ws.SetReadDeadline(dl)
+	}
+	hello := `{"type":"hello","client":{"kind":"cli","platform":"linux","name":"rex-dispatch","version":"0"},"api_revision":24}`
+	if err := ws.WriteMessage(websocket.TextMessage, []byte(hello)); err != nil {
+		return nil, err
+	}
+	if _, _, err := ws.ReadMessage(); err != nil {
+		return nil, err
+	}
+	req := msg{}
+	req.setStr("type", "request")
+	req.setStr("id", "1")
+	req.setStr("method", method)
+	if payload != nil {
+		req.setPayload(payload)
+	}
+	raw, _ := json.Marshal(req)
+	if err := ws.WriteMessage(websocket.TextMessage, raw); err != nil {
+		return nil, err
+	}
+	for {
+		_, raw, err := ws.ReadMessage()
+		if err != nil {
+			return nil, err
+		}
+		m, err := parseMsg(raw)
+		if err != nil || m.str("type") != "response" || m.str("id") != "1" {
+			continue
+		}
+		if e, failed := m["error"]; failed {
+			return nil, fmt.Errorf("%s: %s", method, e)
+		}
+		return m.payload(), nil
+	}
+}
+
+// keepDashboard keeps a "sandboxes" session in the lobby whose terminal shows
+// `rex-dispatch status --watch`. Clients see it beside their sessions.
+func (d *Dispatcher) keepDashboard(ctx context.Context, statusSock string) {
+	self, err := os.Executable()
+	if err != nil {
+		d.log.Warn("dashboard: finding own binary", "err", err)
+		return
+	}
+	for {
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		list, err := callRex(cctx, d.lobbySock, "session.list", nil)
+		cancel()
+		if err == nil {
+			var l struct {
+				Sessions []sessionSummary `json:"sessions"`
+			}
+			_ = json.Unmarshal(mustJSON(list), &l)
+			found := ""
+			for _, s := range l.Sessions {
+				if s.Label == dashboardLabel {
+					found = s.SessionID
+				}
+			}
+			if found == "" {
+				cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				created, err := callRex(cctx, d.lobbySock, "session.create", map[string]any{
+					"label": dashboardLabel,
+					"initial_windows": []any{map[string]any{
+						"window_label": "sandboxes",
+						"layout": map[string]any{"block": map[string]any{
+							"flavor": "com.superlogical.terminal.shell",
+							"options": map[string]any{
+								"command": []string{self, "status", "-watch", "-socket", statusSock},
+							},
+						}},
+					}},
+				})
+				cancel()
+				if err != nil {
+					d.log.Warn("dashboard: creating session", "err", err)
+				} else {
+					found = created.str("session_id")
+				}
+			}
+			d.dashMu.Lock()
+			d.dashboardID = found
+			d.dashMu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+		}
+	}
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+// runStatus is `rex-dispatch status`: a table of every sandbox, once or
+// continuously.
+func runStatus(args []string) int {
+	home, _ := os.UserHomeDir()
+	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	sock := fs.String("socket", filepath.Join(home, ".local", "state", "rex-dispatch", "http.sock"), "rex-dispatch's status socket")
+	watch := fs.Bool("watch", false, "keep refreshing")
+	_ = fs.Parse(args)
+
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var nd net.Dialer
+			return nd.DialContext(ctx, "unix", *sock)
+		}},
+	}
+	render := func() string {
+		resp, err := client.Get("http://rex-dispatch/api/status")
+		if err != nil {
+			return fmt.Sprintf("Can't reach rex-dispatch: %v\n", err)
+		}
+		defer resp.Body.Close()
+		var st statusView
+		if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+			return fmt.Sprintf("Unexpected answer from rex-dispatch: %v\n", err)
+		}
+		return st.table()
+	}
+	if !*watch {
+		fmt.Print(render())
+		return 0
+	}
+	// The dashboard is read-only: ignore ^C, hide the cursor, redraw.
+	signal.Ignore(os.Interrupt)
+	fmt.Print("\x1b[?25l")
+	for {
+		fmt.Print("\x1b[H\x1b[2J" + strings.ReplaceAll(render(), "\n", "\r\n"))
+		time.Sleep(2 * time.Second)
+	}
+}
+
+type statusView struct {
+	Template struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	} `json:"template"`
+	Claude struct {
+		LoggedIn bool `json:"logged_in"`
+	} `json:"claude"`
+	Backends []backendInfo `json:"backends"`
+	Options  struct {
+		Spares  int    `json:"spares"`
+		OnClose string `json:"on_close"`
+	} `json:"options"`
+}
+
+func (st statusView) table() string {
+	const bold, dim, green, yellow, reset = "\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[33m", "\x1b[0m"
+	var b strings.Builder
+	signed := yellow + "Claude not signed in" + reset
+	if st.Claude.LoggedIn {
+		signed = "Claude signed in"
+	}
+	fmt.Fprintf(&b, "\n %srex-dispatch%s  ·  template %s (%s)  ·  %s  ·  %s\n\n",
+		bold, reset, st.Template.Name, st.Template.Status, signed, time.Now().Format("15:04:05"))
+	fmt.Fprintf(&b, " %s%-22s %-14s %-10s %-16s %s%s\n", dim, "SESSION", "SANDBOX", "MACHINE", "CLAUDE", "REX", reset)
+	if len(st.Backends) == 0 {
+		fmt.Fprintf(&b, " %sNo sandboxes yet.%s\n", dim, reset)
+	}
+	for _, be := range st.Backends {
+		label := "—"
+		if len(be.Sessions) > 0 {
+			label = be.Sessions[0].Label
+			if label == "" {
+				label = be.Sessions[0].SessionID[len(be.Sessions[0].SessionID)-6:]
+			}
+		}
+		program := map[string]string{
+			"working": green + "working" + reset, "blocked": yellow + "waiting on you" + reset,
+			"done": "done", "idle": "idle", "failed": "failed",
+		}[be.Program]
+		if program == "" {
+			program = dim + "—" + reset
+		}
+		rex := "idle"
+		switch {
+		case !be.Ready:
+			rex = "creating"
+		case be.Spare:
+			rex = "spare"
+		case be.Connected:
+			rex = "connected"
+		}
+		machine := be.Machine
+		if machine == "" {
+			machine = "?"
+		}
+		row := fmt.Sprintf(" %-22s %-14s %-10s ", trunc(label, 22), be.Name, machine)
+		if be.Spare {
+			row = dim + row + reset
+		}
+		// %-16s would count the color codes, so pad by hand.
+		pad := 16 - visibleLen(program)
+		if pad < 1 {
+			pad = 1
+		}
+		fmt.Fprintf(&b, "%s%s%s%s\n", row, program, strings.Repeat(" ", pad), rex)
+	}
+	fmt.Fprintf(&b, "\n %sRead-only. Press ⌘N on this host for a new session in a fresh sandbox.%s\n", dim, reset)
+	fmt.Fprintf(&b, " %s%d spare kept ready · closed sessions' sandboxes are %sd%s\n", dim, st.Options.Spares, st.Options.OnClose, reset)
+	return b.String()
+}
+
+func trunc(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
+func visibleLen(s string) int {
+	return len([]rune(ansiPattern.ReplaceAllString(s, "")))
+}
+
+// httpToken returns the token the setup page asks for: none on a loopback
+// address, otherwise -http-token or one generated and kept in the state dir.
+func httpToken(cfg *Config) (string, error) {
+	if cfg.HTTPToken != "" {
+		return cfg.HTTPToken, nil
+	}
+	host, _, err := net.SplitHostPort(cfg.HTTP)
+	if err != nil {
+		return "", fmt.Errorf("-http: %w", err)
+	}
+	if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
+		return "", nil
+	}
+	path := filepath.Join(cfg.StateDir, "http-token")
+	if raw, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		return strings.TrimSpace(string(raw)), nil
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	buf := make([]byte, 24)
+	_, _ = rand.Read(buf)
+	tok := base64.RawURLEncoding.EncodeToString(buf)
+	if err := os.WriteFile(path, []byte(tok+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	return tok, nil
+}
+
+const tokenCookie = "rex_dispatch_token"
+
+// requireToken lets a request through if it carries the token, in a cookie
+// or once in the address (which then sets the cookie).
+func requireToken(token string, h http.Handler) http.Handler {
+	if token == "" {
+		return h
+	}
+	ok := func(s string) bool { return subtle.ConstantTimeCompare([]byte(s), []byte(token)) == 1 }
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query().Get("token"); q != "" && ok(q) {
+			http.SetCookie(w, &http.Cookie{
+				Name: tokenCookie, Value: token, Path: "/", HttpOnly: true,
+				SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+				MaxAge: 30 * 24 * 3600,
+			})
+			u := *r.URL
+			q := u.Query()
+			q.Del("token")
+			u.RawQuery = q.Encode()
+			http.Redirect(w, r, u.String(), http.StatusSeeOther)
+			return
+		}
+		if c, err := r.Cookie(tokenCookie); err == nil && ok(c.Value) {
+			h.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, "Open the link rex-dispatch printed when it started (it ends in ?token=...).\n")
+	})
+}

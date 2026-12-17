@@ -37,6 +37,7 @@ type Backend struct {
 	refs      int
 	idleTimer *time.Timer
 	watchStop chan struct{}
+	program   string // summary of program states, from the watcher
 }
 
 // Manager owns the set of backends, persists it, and keeps a pool of spares.
@@ -50,6 +51,10 @@ type Manager struct {
 	order    []string // backend names in creation order
 	index    sync.Map // session/window/block ID -> backend name
 	kick     chan struct{}
+
+	statusMu    sync.Mutex
+	statusCache map[string]string
+	statusAt    time.Time
 }
 
 type persisted struct {
@@ -602,6 +607,8 @@ type backendInfo struct {
 	Spare     bool             `json:"spare"`
 	Ready     bool             `json:"ready"`
 	Connected bool             `json:"connected"`
+	Machine   string           `json:"machine"` // running, paused, ... as the provider reports it
+	Program   string           `json:"program"` // working, blocked, done, idle, or empty if unknown
 	CreatedAt time.Time        `json:"created_at"`
 	Sessions  []sessionSummary `json:"sessions"`
 }
@@ -621,12 +628,40 @@ func (m *Manager) Snapshot() []backendInfo {
 		out = append(out, info)
 	}
 	m.mu.Unlock()
+	machines := m.machineStatuses()
 	for i, b := range bs {
 		b.mu.Lock()
 		out[i].Connected = b.forwardAlive()
+		out[i].Program = b.program
 		b.mu.Unlock()
+		out[i].Machine = machines[b.Name]
+		if out[i].Machine == "" && !b.Ready {
+			out[i].Machine = "creating"
+		}
 	}
 	return out
+}
+
+// machineStatuses asks the provider for every machine's status, at most
+// every ten seconds.
+func (m *Manager) machineStatuses() map[string]string {
+	m.statusMu.Lock()
+	defer m.statusMu.Unlock()
+	if time.Since(m.statusAt) < 10*time.Second && m.statusCache != nil {
+		return m.statusCache
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st, err := m.prov.Statuses(ctx)
+	if err != nil {
+		m.log.Warn("listing machine statuses", "err", err)
+		if m.statusCache != nil {
+			return m.statusCache
+		}
+		return map[string]string{}
+	}
+	m.statusCache, m.statusAt = st, time.Now()
+	return st
 }
 
 // RecycleSpares retires every spare, so that the pool refills with fresh

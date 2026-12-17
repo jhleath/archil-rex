@@ -49,7 +49,8 @@
   summary { cursor: pointer; color: var(--muted); }
   table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
   td { padding: 7px 0; border-top: 1px solid var(--line); vertical-align: top; }
-  td:first-child { font-family: var(--mono); font-size: 13px; width: 40%; }
+  td:first-child { font-family: var(--mono); font-size: 13px; }
+  td { padding-right: 12px; }
   .chip { font-size: 12px; border: 1px solid var(--line); border-radius: 99px; padding: 1px 8px; color: var(--muted); margin-left: 6px; white-space: nowrap; }
   footer { color: var(--muted); font-size: 13px; margin-top: 20px; }
 </style>
@@ -134,13 +135,16 @@ function renderClaude(st) {
 function renderBackends(st) {
   const bs = st.backends || [];
   if (!bs.length) { $("backends").innerHTML = `<p class="muted">None yet.</p>`; return; }
-  $("backends").innerHTML = `<table>${bs.map(b => {
-    const chips = [];
-    if (!b.ready) chips.push("starting");
-    else if (b.spare) chips.push("spare");
-    chips.push(b.connected ? "connected" : "idle");
-    const what = b.sessions.length ? b.sessions.map(s => esc(s.label || s.session_id.slice(-6))).join(", ") : `<span class="muted">—</span>`;
-    return `<tr><td>${esc(b.name)}</td><td>${what}${chips.map(c => `<span class="chip">${c}</span>`).join("")}</td></tr>`;
+  const claude = { working: ["ok pulse", "Working"], blocked: ["warn", "Waiting on you"], done: ["", "Done"], idle: ["", "Idle"], failed: ["bad", "Failed"] };
+  const machine = { running: "ok", paused: "", stopped: "", creating: "warn pulse" };
+  $("backends").innerHTML = `<table><tr class="muted"><td>Sandbox</td><td>Session</td><td>Machine</td><td>Claude</td></tr>${bs.map(b => {
+    const what = b.spare ? `<span class="muted">spare</span>` : (b.sessions.length ? b.sessions.map(s => esc(s.label || s.session_id.slice(-6))).join(", ") : `<span class="muted">—</span>`);
+    const m = b.machine || (b.ready ? "?" : "creating");
+    const c = claude[b.program];
+    const conn = b.connected ? `<span class="chip">connected</span>` : "";
+    return `<tr><td>${esc(b.name)}</td><td>${what}${conn}</td>
+      <td><span class="status" style="margin:0"><span class="dot ${machine[m] ?? ""}"></span>${esc(m)}</span></td>
+      <td>${c ? `<span class="status" style="margin:0"><span class="dot ${c[0]}"></span>${c[1]}</span>` : `<span class="muted">—</span>`}</td></tr>`;
   }).join("")}</table>`;
 }
 

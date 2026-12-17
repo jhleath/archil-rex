@@ -16,6 +16,10 @@ import (
 // away. Once nothing is working, the backend is let go as usual and the
 // machine pauses on its own.
 
+// statePriority orders program states for a one-word summary of a backend:
+// something working matters most, then something waiting on the person.
+var statePriority = map[string]int{"": 0, "idle": 1, "done": 2, "failed": 3, "blocked": 4, "working": 5}
+
 // watch runs while the backend's ssh forward is up, until stop is closed.
 func (b *Backend) watch(sock string, stop chan struct{}) {
 	log := b.m.log.With("backend", b.Name)
@@ -82,12 +86,20 @@ func (b *Backend) watch(sock string, stop chan struct{}) {
 		attaches[send("session.attach", map[string]any{"session_id": sid})] = sid
 	}
 
-	// working holds each status record that says "working", keyed by block
-	// and record ID.
-	working := map[string]bool{}
+	// states holds each status record's state, keyed by block and record ID.
+	states := map[string]string{}
 	statusReqs := map[string]string{} // request id -> block id
 	update := func() {
-		busy := len(working) > 0
+		summary := ""
+		for _, st := range states {
+			if statePriority[st] > statePriority[summary] {
+				summary = st
+			}
+		}
+		b.mu.Lock()
+		b.program = summary
+		b.mu.Unlock()
+		busy := summary == "working"
 		switch {
 		case busy && !holding:
 			b.mu.Lock()
@@ -107,10 +119,10 @@ func (b *Backend) watch(sock string, stop chan struct{}) {
 	}
 	setRecord := func(blockID, recID, state string) {
 		key := blockID + "/" + recID
-		if state == "working" {
-			working[key] = true
+		if state != "" {
+			states[key] = state
 		} else {
-			delete(working, key)
+			delete(states, key)
 		}
 	}
 	askStatus := func(sid, blockID string) {
@@ -187,9 +199,9 @@ func (b *Backend) watch(sock string, stop chan struct{}) {
 				setRecord(e.Payload.BlockID, e.Payload.Payload.ID, state)
 				update()
 			case e.Type == "block_closed" || e.Type == "block_removed":
-				for k := range working {
+				for k := range states {
 					if len(k) > len(e.Payload.BlockID) && k[:len(e.Payload.BlockID)] == e.Payload.BlockID {
-						delete(working, k)
+						delete(states, k)
 					}
 				}
 				update()

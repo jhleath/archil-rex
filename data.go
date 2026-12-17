@@ -91,29 +91,35 @@ func (d *Dispatcher) serveData(w http.ResponseWriter, r *http.Request) {
 	ticket := base64.RawURLEncoding.EncodeToString(first[1:17])
 	info, ok := d.tickets.take(ticket)
 	if !ok {
-		d.log.Warn("data connection: unknown ticket")
+		d.log.Warn("data connection: unknown ticket (was rex-dispatch restarted?)")
 		_ = client.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "unknown ticket"))
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), d.cfg.ConnectTimeout)
-	sock, err := info.backend.Acquire(ctx)
-	cancel()
-	if err != nil {
-		d.log.Warn("data connection: backend unavailable", "backend", info.backend.Name, "err", err)
-		return
+	// A ticket from the lobby (for the dashboard session) leads back to it.
+	sock, name := d.lobbySock, "lobby"
+	if info.backend != nil {
+		name = info.backend.Name
+		ctx, cancel := context.WithTimeout(context.Background(), d.cfg.ConnectTimeout)
+		s, err := info.backend.Acquire(ctx)
+		cancel()
+		if err != nil {
+			d.log.Warn("data connection: backend unavailable", "backend", name, "err", err)
+			return
+		}
+		defer info.backend.ReleaseRef()
+		sock = s
 	}
-	defer info.backend.ReleaseRef()
 
 	sub := client.Subprotocol()
 	if sub == "" {
 		sub = strings.TrimSpace(r.Header.Get("Sec-WebSocket-Protocol"))
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	server, err := dialRex(ctx, sock, dataPath, sub)
 	cancel()
 	if err != nil {
-		d.log.Warn("data connection: dialing backend", "backend", info.backend.Name, "err", err)
+		d.log.Warn("data connection: dialing backend", "backend", name, "err", err)
 		return
 	}
 	defer server.Close()

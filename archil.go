@@ -24,6 +24,9 @@ type Provider interface {
 	SSHDestination(name string) string
 	// TemplateName is the machine new backends are forked from.
 	TemplateName() string
+	// Statuses reports every machine's status, such as running or paused,
+	// by name.
+	Statuses(ctx context.Context) (map[string]string, error)
 }
 
 // ArchilProvider manages Archil sandboxes with the archil CLI. Each backend is
@@ -107,3 +110,22 @@ func (a *ArchilProvider) SSHDestination(name string) string {
 }
 
 func (a *ArchilProvider) TemplateName() string { return a.Template }
+
+func (a *ArchilProvider) Statuses(ctx context.Context) (map[string]string, error) {
+	out, err := a.run(ctx, "sandbox", "list", "-o", "json")
+	if err != nil {
+		return nil, err
+	}
+	var list []struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, err
+	}
+	st := make(map[string]string, len(list))
+	for _, s := range list {
+		st[s.Name] = s.Status
+	}
+	return st, nil
+}

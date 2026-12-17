@@ -22,6 +22,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -40,6 +41,9 @@ type Config struct {
 	ProvisionTimeout time.Duration
 	KeepAwake        bool
 	HTTP             string
+	HTTPToken        string
+	SessionCommand   string
+	Dashboard        bool
 }
 
 type Dispatcher struct {
@@ -48,9 +52,27 @@ type Dispatcher struct {
 	mgr       *Manager
 	lobbySock string
 	tickets   ticketStore
+
+	dashMu      sync.Mutex
+	dashboardID string // the lobby's read-only "sandboxes" session
+}
+
+// sessions lists every session the client sees: the dashboard, then every
+// session in a backend.
+func (d *Dispatcher) sessions() []sessionSummary {
+	out := []sessionSummary{}
+	d.dashMu.Lock()
+	if d.dashboardID != "" {
+		out = append(out, sessionSummary{SessionID: d.dashboardID, Label: dashboardLabel})
+	}
+	d.dashMu.Unlock()
+	return append(out, d.mgr.Sessions()...)
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "status" {
+		os.Exit(runStatus(os.Args[2:]))
+	}
 	home, _ := os.UserHomeDir()
 	cfg := &Config{}
 	archil := &ArchilProvider{}
@@ -67,6 +89,9 @@ func main() {
 	flag.DurationVar(&cfg.ProvisionTimeout, "provision-timeout", 5*time.Minute, "how long to wait for a new backend")
 	flag.BoolVar(&cfg.KeepAwake, "keep-awake", true, "keep a backend awake while a program in it (such as Claude Code) reports that it is working")
 	flag.StringVar(&cfg.HTTP, "http", "127.0.0.1:7298", "address for the setup page (empty to turn it off)")
+	flag.StringVar(&cfg.HTTPToken, "http-token", "", "token the setup page asks for (default: none on a loopback address, otherwise generated and saved in STATE_DIR/http-token)")
+	flag.StringVar(&cfg.SessionCommand, "session-command", "claude", "command a new session starts with, through a login shell (empty for a plain shell)")
+	flag.BoolVar(&cfg.Dashboard, "dashboard", true, "show a read-only \"sandboxes\" session listing every sandbox and what it is doing")
 	flag.StringVar(&archil.CLI, "archil", "archil", "archil CLI binary")
 	flag.StringVar(&archil.Profile, "archil-profile", "", "Archil profile to use (default: the CLI's current profile)")
 	flag.StringVar(&archil.Template, "template", "rex-claude-template", "Archil sandbox that new backends are forked from")
@@ -144,19 +169,45 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
+	// The setup page and status API. They are always served on a private
+	// socket, which the dashboard reads, and on cfg.HTTP when set.
+	setup := newSetup(d)
+	statusSock := filepath.Join(cfg.StateDir, "http.sock")
+	_ = os.Remove(statusSock)
+	sln, err := net.Listen("unix", statusSock)
+	if err != nil {
+		return fmt.Errorf("status socket: %w", err)
+	}
+	_ = os.Chmod(statusSock, 0o600)
+	ssrv := &http.Server{Handler: setup.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = ssrv.Serve(sln) }()
+	go func() {
+		<-ctx.Done()
+		_ = ssrv.Close()
+	}()
 	if cfg.HTTP != "" {
-		setup := newSetup(d)
+		token, err := httpToken(cfg)
+		if err != nil {
+			return err
+		}
 		hln, err := net.Listen("tcp", cfg.HTTP)
 		if err != nil {
 			return fmt.Errorf("setup page: %w", err)
 		}
-		hsrv := &http.Server{Handler: setup.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		hsrv := &http.Server{Handler: requireToken(token, setup.Handler()), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hsrv.Serve(hln) }()
 		go func() {
 			<-ctx.Done()
 			_ = hsrv.Close()
 		}()
-		log.Info("setup page", "url", "http://"+hln.Addr().String())
+		u := "http://" + hln.Addr().String() + "/"
+		if token != "" {
+			u += "?token=" + token
+		}
+		log.Info("setup page", "url", u)
+	}
+	if cfg.Dashboard {
+		go d.keepDashboard(ctx, statusSock)
 	}
 	log.Info("rex-dispatch ready", "listen", cfg.Listen, "spares", cfg.Spares, "on_close", cfg.OnClose)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
