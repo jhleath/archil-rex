@@ -121,3 +121,14 @@ func TestBootLine(t *testing.T) {
 		t.Errorf("bootLine printed %q, want %q", out, want)
 	}
 }
+
+func TestPromptLabel(t *testing.T) {
+	for in, want := range map[string]string{
+		"Fix the flaky login test, please!": "fix-the-flaky-login",
+		"  why is   CI slow? ":              "why-is-ci-slow",
+	} {
+		if got := promptLabel(in); got != want {
+			t.Errorf("promptLabel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

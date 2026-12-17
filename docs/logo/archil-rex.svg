@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480" width="640" height="480">
+  <!-- archil-rex: Rex's dinosaur peeking out of an Archil sandbox. Drawn by hand, more or less. -->
+  <defs>
+    <filter id="wobble" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="3"/>
+      <feDisplacementMap in="SourceGraphic" scale="5"/>
+    </filter>
+    <filter id="wobble2" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="2" seed="11"/>
+      <feDisplacementMap in="SourceGraphic" scale="6"/>
+    </filter>
+    <linearGradient id="crest" x1="0" y1="1" x2="0.4" y2="0">
+      <stop offset="0" stop-color="#5BB8F5"/>
+      <stop offset="0.35" stop-color="#B455F0"/>
+      <stop offset="0.7" stop-color="#FF5C93"/>
+      <stop offset="1" stop-color="#FFA53A"/>
+    </linearGradient>
+    <radialGradient id="skin" cx="0.62" cy="0.35" r="0.75">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.7" stop-color="#FBEFFA"/>
+      <stop offset="1" stop-color="#EFD3F2"/>
+    </radialGradient>
+    <pattern id="hatch" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+      <line x1="0" y1="0" x2="0" y2="9" stroke="#433C3B" stroke-width="1.6" opacity="0.18"/>
+    </pattern>
+  </defs>
+
+  <!-- paper -->
+  <rect x="8" y="8" width="624" height="464" rx="28" fill="#FFF8EE"/>
+
+  <g filter="url(#wobble)" stroke="#433C3B" stroke-linecap="round" stroke-linejoin="round">
+    <!-- sparkles and speed marks -->
+    <path d="M118 118 l0 26 M105 131 l26 0" stroke-width="5"/>
+    <path d="M540 250 l0 20 M530 260 l20 0" stroke-width="4"/>
+    <path d="M150 300 l0 16 M142 308 l16 0" stroke-width="4"/>
+    <path d="M172 190 q-26 -6 -40 -22 M176 222 q-30 0 -48 -10" stroke-width="4" fill="none"/>
+
+    <!-- the crest: Rex's spikes, in Rex's colours -->
+    <path d="M250 262 q-34 -6 -26 -34 q-28 -12 -14 -40 q-24 -22 0 -44 q-12 -30 20 -40 q0 -32 34 -30 q16 -26 44 -10 L330 120 L262 256 Z"
+          fill="url(#crest)" stroke-width="6"/>
+    <!-- the head -->
+    <path d="M256 268 C232 214 236 140 290 104 C346 66 452 70 498 116 C534 152 530 208 492 226
+             C470 237 430 236 404 236 C392 252 380 268 362 278 Z"
+          fill="url(#skin)" stroke-width="7"/>
+    <!-- cheek blush -->
+    <ellipse cx="452" cy="196" rx="20" ry="11" fill="#FF8FB8" stroke="none" opacity="0.55"/>
+    <!-- eye, with a shine -->
+    <ellipse cx="360" cy="160" rx="17" ry="24" fill="#3A2466" stroke-width="4"/>
+    <circle cx="366" cy="150" r="6" fill="#FFFFFF" stroke="none"/>
+    <!-- grin -->
+    <path d="M412 214 q40 6 76 -12 q-4 22 -30 26 q-30 4 -46 -14 Z" fill="#3A2466" stroke-width="4"/>
+    <path d="M440 220 l4 9 l5 -9" fill="#FFFFFF" stroke-width="2"/>
+    <!-- nostril -->
+    <path d="M500 140 q6 -2 8 4" fill="none" stroke-width="4"/>
+  </g>
+
+  <!-- the sandbox: Archil's square, with its A -->
+  <g filter="url(#wobble2)" stroke="#433C3B" stroke-linejoin="round">
+    <rect x="196" y="262" width="250" height="196" rx="6" fill="#FFF8EE" stroke-width="9"/>
+    <rect x="196" y="262" width="250" height="196" rx="6" fill="url(#hatch)" stroke="none"/>
+    <path transform="translate(214 262) scale(7.4 6.6)"
+          d="M27.0352 26.212L25.4708 26.2159V19.1827C25.4708 18.4446 24.8719 17.8458 24.1339 17.8458H19.4044C18.7422 17.8458 18.1298 18.1995 17.7979 18.7725L13.4649 26.254L3.73153 26.2843L16.7413 3.80379L27.0352 3.73153V26.212ZM25.4093 7.92977C25.409 7.22066 24.4803 6.95555 24.1056 7.5577L19.4581 15.0255C19.135 15.5447 19.5086 16.2169 20.1202 16.2169H24.0362C24.7945 16.2166 25.4092 15.6022 25.4093 14.8438V7.92977Z"
+          fill="#433C3B" stroke="none"/>
+    <!-- sand piling up at the rim -->
+    <path d="M200 262 q20 -12 40 0 q18 -10 34 0" fill="#F3D9A4" stroke-width="4"/>
+    <path d="M388 262 q16 -10 30 0 q12 -8 24 0" fill="#F3D9A4" stroke-width="4"/>
+  </g>
+
+  <!-- tiny T. rex arms, hooked over the rim -->
+  <g filter="url(#wobble)" stroke="#433C3B" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="url(#skin)">
+    <path d="M300 246 q-6 22 6 30 q8 6 14 -4 q4 -10 -4 -22 Z"/>
+    <path d="M308 276 l-2 10 M316 274 l2 10" fill="none" stroke-width="5"/>
+    <path d="M366 246 q-6 22 6 30 q8 6 14 -4 q4 -10 -4 -22 Z"/>
+    <path d="M374 276 l-2 10 M382 274 l2 10" fill="none" stroke-width="5"/>
+  </g>
+
+  <!-- speech bubble -->
+  <g filter="url(#wobble2)" stroke="#433C3B" stroke-width="6" stroke-linejoin="round">
+    <path d="M478 40 h112 q18 0 18 18 v42 q0 18 -18 18 h-68 l-26 22 l4 -22 h-22 q-18 0 -18 -18 v-42 q0 -18 18 -18 Z" fill="#FFFFFF"/>
+  </g>
+  <text x="534" y="94" text-anchor="middle" font-family="Chalkboard SE, Marker Felt, Comic Sans MS, cursive" font-weight="700" font-size="40" fill="#433C3B">⌘N!</text>
+</svg>

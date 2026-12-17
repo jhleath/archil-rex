@@ -57,3 +57,14 @@ func TestFindBySentence(t *testing.T) {
 		}
 	}
 }
+
+func TestFitKeys(t *testing.T) {
+	keys := []string{"↑↓", "enter switch", "^N new", "^F fork", "^A archive", "^S summarize", "^X delete", "^O all", "^T template", "tab settings"}
+	got := strings.Join(fitKeys(append([]string(nil), keys...), 99), "  ")
+	if len([]rune(got)) > 99 || strings.Contains(got, "summarize") || !strings.Contains(got, "tab settings") {
+		t.Fatalf("fitKeys(99) = %q", got)
+	}
+	if got := fitKeys(append([]string(nil), keys...), 200); len(got) != len(keys) {
+		t.Fatalf("fitKeys dropped keys that fit: %q", got)
+	}
+}

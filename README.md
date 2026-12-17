@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo.png" width="300" alt="Rex's dinosaur peeking out of an Archil sandbox, saying ⌘N!">
+</p>
+
 # archil-rex
 
 **Press ⌘N. Get a fresh cloud computer with Claude Code already running in it.**
@@ -75,12 +79,15 @@ it cost, and how many lines it changed.
 
 The dashboard opens on a search box. Type what you're looking for and it
 ranks every session, open or archived, by its summary and what you asked.
+Type something new instead, press Enter, and Claude starts on it in a fresh
+sandbox.
 
 | Key | What it does |
 | --- | --- |
 | type | Find a session by what it was about |
 | `↑` `↓` | Select a session |
-| `enter` | Reopen the selected archived session, with Claude picking up where it left off |
+| `enter` | Switch Rex to the selected session, or reopen it if it's archived, with Claude picking up where it left off. If nothing matches, start a new session with what you typed as Claude's first message |
+| `^N` | Start a new session with what you typed as Claude's first message |
 | `^F` | Fork a session: a copy of its sandbox, conversation and all, as a new session |
 | `^A` | Archive a session now: pause it and take it out of Rex |
 | `^S` | Summarize a session again |

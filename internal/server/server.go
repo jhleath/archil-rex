@@ -143,6 +143,14 @@ func Run(cfg *Config, prov *archil.Client, log *slog.Logger) error {
 	mgr.onClosed = func(b *Backend) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
+		if d.untouched(ctx, b) {
+			// Nothing was asked in it: nothing to come back to.
+			d.log.Info("closed session had no conversation; deleting it", "backend", b.Name)
+			if err := d.Delete(ctx, b.Name); err != nil {
+				d.log.Warn("deleting an empty closed session", "backend", b.Name, "err", err)
+			}
+			return
+		}
 		if err := d.Archive(ctx, b.Name); err != nil {
 			d.log.Warn("archiving a closed session", "backend", b.Name, "err", err)
 		}

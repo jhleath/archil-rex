@@ -24,9 +24,13 @@ func (d *Dispatcher) serveBackendAction(w http.ResponseWriter, r *http.Request) 
 	case "archive":
 		err = d.Archive(ctx, name)
 	case "restore":
-		err = d.Restore(ctx, name)
+		if err = d.Restore(ctx, name); err == nil {
+			_ = d.Show(ctx, name)
+		}
 	case "delete":
 		err = d.Delete(ctx, name)
+	case "show":
+		err = d.Show(ctx, name)
 	case "fork":
 		var fork string
 		if fork, err = d.Fork(name); err == nil {
@@ -88,7 +92,25 @@ func (d *Dispatcher) statusHandler() http.Handler {
 	})
 	mux.HandleFunc("POST "+api.TemplateRetryPath, d.serveRetryTemplate)
 	mux.HandleFunc("POST "+api.BackendPath, d.serveBackendAction)
+	mux.HandleFunc("POST "+api.StartPath, d.serveStart)
 	mux.HandleFunc("POST "+api.SettingsPath, d.serveSettings)
 	mux.HandleFunc("POST "+api.ArchilSignedInPath, d.serveArchilSignedIn)
 	return mux
+}
+
+// serveStart handles POST /api/start: a new session for what the person typed.
+func (d *Dispatcher) serveStart(w http.ResponseWriter, r *http.Request) {
+	var req api.Start
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, map[string]any{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	name, err := d.Start(ctx, req.Prompt)
+	if err != nil {
+		writeJSON(w, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]any{"name": name})
 }

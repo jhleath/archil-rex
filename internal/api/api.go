@@ -27,7 +27,8 @@ const (
 	TemplateOpenPath   = "/api/template/open"            // ?for=login or template; returns TemplateOpen
 	TemplateClosedPath = "/api/template/closed"          // when the person leaves the template
 	TemplateRetryPath  = "/api/template/retry"           // build the template again
-	BackendPath        = "/api/backends/{name}/{action}" // archive, restore, fork, delete, summarize
+	BackendPath        = "/api/backends/{name}/{action}" // archive, restore, fork, delete, summarize, show
+	StartPath          = "/api/start"                    // POST Start: a new session for a prompt
 )
 
 // BackendActionPath is BackendPath for one backend and action.
@@ -195,4 +196,9 @@ type Step struct {
 	Started time.Time     `json:"started"`
 	Took    time.Duration `json:"took,omitempty"` // 0 until it's done
 	Failed  bool          `json:"failed,omitempty"`
+}
+
+// Start asks for a new session whose Claude starts on Prompt.
+type Start struct {
+	Prompt string `json:"prompt"`
 }

@@ -231,13 +231,17 @@ func (t *tui) handle(k string) {
 	case "enter":
 		// Pick up the selected session where it left off.
 		switch {
-		case sel == nil || t.noMatch:
+		case t.noMatch || (sel == nil && strings.TrimSpace(t.query) != ""):
+			t.start()
+		case sel == nil:
 		case sel.Archived:
 			t.act(sel.Name, "restore", "Reopening")
 			t.query, t.selected = "", sel.Name
 		default:
-			t.say("That session is open in Rex: switch to " + sessionLabel(*sel) + " there.")
+			t.act(sel.Name, "show", "Switching to")
 		}
+	case "ctrl+n":
+		t.start()
 	case "ctrl+o":
 		t.showArchived = !t.showArchived
 	case "ctrl+t":
@@ -264,6 +268,35 @@ func (t *tui) handle(k string) {
 			t.selected = "" // the best match
 		}
 	}
+}
+
+// start opens a new session whose Claude starts on what's in the search
+// box. Callers hold t.mu.
+func (t *tui) start() {
+	prompt := strings.TrimSpace(t.query)
+	if prompt == "" || t.busy["(new)"] != "" {
+		return
+	}
+	t.busy["(new)"] = "Starting…"
+	t.query, t.selected = "", ""
+	t.say("Starting a session for “" + prompt + "”. Rex switches to it in a few seconds.")
+	go func() {
+		var res struct {
+			Name string `json:"name"`
+		}
+		err := t.client.Post(api.StartPath, api.Start{Prompt: prompt}, &res)
+		t.mu.Lock()
+		delete(t.busy, "(new)")
+		if err != nil {
+			t.say(sRed + "Starting a session failed: " + err.Error() + sOff)
+		} else {
+			t.selected = res.Name
+			t.say("Started " + res.Name + ", with Claude on “" + prompt + "”.")
+		}
+		t.mu.Unlock()
+		t.refresh()
+	}()
+	t.refresh()
 }
 
 // post sends a settings change in the background. Callers hold t.mu.
@@ -304,6 +337,7 @@ func (t *tui) act(name, action, doing string) {
 				"fork":      "Forking " + name + ". The copy appears in Rex in a few seconds, with Claude picking up from the same point.",
 				"delete":    "Deleted " + name + ".",
 				"summarize": "Updated the summary.",
+				"show":      "Switched Rex to " + name + ".",
 			}[action])
 		}
 		t.mu.Unlock()
@@ -408,9 +442,9 @@ func (t *tui) frame(w, h int) string {
 	if t.query == "" {
 		text = prompt + sRev + " " + sOff + sDim + " What are you working on? Type to find a session, open or archived." + sOff
 	} else {
-		hint := "enter picks it up"
+		hint := "enter picks it up · ^N starts a new session with this"
 		if t.noMatch {
-			hint = "no match yet"
+			hint = "no match · enter starts a new session with this"
 		}
 		text = prompt + sBold + t.query + sOff + sRev + " " + sOff + "  " + sDim + hint + sOff
 	}
@@ -519,7 +553,14 @@ func (t *tui) frame(w, h int) string {
 	case t.message != "" && time.Since(t.msgAt) < 6*time.Second:
 		foot = " " + t.message
 	default:
-		keys := []string{"↑↓", "enter " + map[bool]string{true: "reopen", false: "open"}[sel != nil && sel.Archived]}
+		enter := "switch"
+		switch {
+		case t.noMatch || sel == nil:
+			enter = "new session"
+		case sel.Archived:
+			enter = "reopen"
+		}
+		keys := []string{"↑↓", "enter " + enter, "^N new"}
 		if sel != nil {
 			keys = append(keys, "^F fork")
 			if !sel.Archived {
@@ -533,6 +574,7 @@ func (t *tui) frame(w, h int) string {
 			keys = append(keys, "^O all")
 		}
 		keys = append(keys, "^T template", "tab settings")
+		keys = fitKeys(keys, w-1)
 		foot = sDim + " " + strings.Join(keys, "  ")
 		foot += sOff
 	}
@@ -575,4 +617,29 @@ func (t *tui) animate() {
 			t.redraw()
 		}
 	}
+}
+
+// fitKeys drops key hints, least needed first, until they fit in w columns.
+func fitKeys(keys []string, w int) []string {
+	optional := []string{"^S summarize", "^T template", "^O all", "^O hide archived", "^N new"}
+	width := func() int { return len([]rune(strings.Join(keys, "  "))) }
+	for width() > w && len(keys) > 2 {
+		dropped := false
+		for _, o := range optional {
+			for i, k := range keys {
+				if k == o {
+					keys = append(keys[:i:i], keys[i+1:]...)
+					dropped = true
+					break
+				}
+			}
+			if dropped {
+				break
+			}
+		}
+		if !dropped {
+			keys = keys[:len(keys)-1]
+		}
+	}
+	return keys
 }
