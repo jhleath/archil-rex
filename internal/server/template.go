@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -91,6 +92,24 @@ func (d *Dispatcher) installHelper(ctx context.Context) error {
 	return err
 }
 
+// sshReady waits until ssh gets into a sandbox. One that was just resumed
+// can leave the first try hanging long after it would answer a new one.
+func sshReady(ctx context.Context, ssh, dest string) error {
+	for {
+		tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := exec.CommandContext(tctx, ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-T", dest, "true").Run()
+		cancel()
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("ssh %s: %w", dest, err)
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
 // serveTemplateOpen wakes the template and makes sure the helper is in it,
 // then tells the dashboard where to ssh.
 func (d *Dispatcher) serveTemplateOpen(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +129,12 @@ func (d *Dispatcher) serveTemplateOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	woke := time.Since(start)
+	if err := sshReady(ctx, d.cfg.SSH, d.mgr.prov.SSHDestination(d.mgr.prov.TemplateName())); err != nil {
+		d.mgr.templateOpen.Store(false)
+		d.mgr.refill()
+		writeJSON(w, map[string]any{"error": err.Error()})
+		return
+	}
 	if err := d.installHelper(ctx); err != nil {
 		d.mgr.templateOpen.Store(false)
 		d.mgr.refill()
