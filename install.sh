@@ -23,15 +23,19 @@ fi
 
 # rex-dispatch works in the region your CLI uses, which is where its sandbox
 # goes. Set ARCHIL_REGION (or pick a profile) to choose another.
+idle=${REX_DISPATCH_IDLE_SECONDS:-1800}
 region=${ARCHIL_REGION:-$(archil whoami 2>&1 | sed -n 's/^ *Region *//p' | head -n 1)}
 echo "Using the Archil region ${region:-(default)}."
 
 status=$(archil sandbox get "$name" -o json 2>/dev/null | sed -n 's/.*"status": *"\([a-z]*\)".*/\1/p' | head -n 1)
 case "$status" in
   "")
-    echo "Creating the sandbox $name (1 vCPU, 2 GB, always on)…"
+    echo "Creating the sandbox $name (1 vCPU, 2 GB)…"
+    # While Rex is connected, the connection keeps it running. Once nothing
+    # is connected for $idle seconds it pauses, as your sessions' sandboxes
+    # do; the next time Rex connects resumes it in a few seconds.
     archil sandbox create "$name" --vcpu-count 1 --mem-size-mib 2048 \
-      --idle-ttl-seconds 0 --max-ttl-seconds 2147483647 -o json >/dev/null ;;
+      --idle-ttl-seconds "$idle" -o json >/dev/null ;;
   paused|pausing) echo "Resuming $name…"; archil sandbox resume "$name" -o json >/dev/null ;;
   stopped|stopping) echo "Starting $name…"; archil sandbox start "$name" --yes -o json >/dev/null ;;
   *) echo "Updating $name…" ;;
