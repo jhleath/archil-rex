@@ -463,11 +463,21 @@ func (m *Manager) provision(b *Backend, from string, then func(ctx context.Conte
 // Claim takes a backend for a new session: a spare when one exists,
 // otherwise a new one. It returns at once.
 func (m *Manager) Claim() *Backend {
+	// Archil pauses a sandbox that sits idle, spares included, and resuming
+	// one takes far longer than forking the template afresh. So a spare
+	// that's been paused is retired rather than claimed.
+	machines := m.machineStatuses()
 	m.mu.Lock()
 	var pick *Backend
-	for _, name := range m.order {
+	var stale []*Backend
+	for _, name := range append([]string(nil), m.order...) {
 		b := m.backends[name]
 		if !b.Spare {
+			continue
+		}
+		if st := machines[b.Name]; b.Ready && st != "" && st != "running" {
+			stale = append(stale, b)
+			m.forget(b)
 			continue
 		}
 		if pick == nil || (b.Ready && !pick.Ready) {
@@ -476,9 +486,15 @@ func (m *Manager) Claim() *Backend {
 	}
 	if pick != nil {
 		pick.Spare = false
+	}
+	if pick != nil || len(stale) > 0 {
 		m.save()
 	}
 	m.mu.Unlock()
+	for _, b := range stale {
+		m.log.Info("spare was paused; forking a fresh one instead", "backend", b.Name)
+		go m.retireWith(b, "delete")
+	}
 	defer m.refill()
 	if pick != nil {
 		m.log.Info("claimed spare backend", "backend", pick.Name)
@@ -498,7 +514,12 @@ func (m *Manager) Release(b *Backend) {
 	m.retiring[b.Name] = true
 	m.save()
 	m.mu.Unlock()
-	go m.retire(b)
+	// It never held a session, so there's nothing to keep: delete it,
+	// whatever happens to closed sessions.
+	go func() {
+		<-b.provisioned
+		m.retireWith(b, "delete")
+	}()
 }
 
 func (m *Manager) refill() {

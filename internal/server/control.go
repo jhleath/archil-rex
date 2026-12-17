@@ -36,6 +36,7 @@ type ClientConn struct {
 	bootstrap msg                  // the client's bootstrap payload, without attach_session_ids
 	replay    map[string]msg       // client.* registrations, by method
 	hooks     map[string]func(msg) bool
+	creating  map[string]*Backend    // claimed for a session.create still in flight, by request ID
 	calls     map[string]pendingCall // dispatcher call ID -> origin
 	nextCall  uint64
 	lastInput time.Time                  // when the client last sent input, anywhere
@@ -149,11 +150,19 @@ func (c *ClientConn) close() {
 		ups = append(ups, c.lobby)
 	}
 	c.upstreams = map[string]*Upstream{}
+	creating := c.creating
+	c.creating = nil
 	c.mu.Unlock()
 	for _, u := range ups {
 		u.Close()
 	}
 	c.ws.Close()
+	// A client that leaves while its session is being made never gets it:
+	// give the sandbox back rather than leave it running with nothing in it.
+	for _, b := range creating {
+		c.d.log.Info("client left before its session was made; releasing the sandbox", "backend", b.Name)
+		c.d.mgr.Release(b)
+	}
 }
 
 // send writes a message to the client. Events are numbered here, and each
@@ -585,7 +594,16 @@ func (c *ClientConn) handleCreate(id, method string, raw []byte, p msg) {
 		}
 	}
 	label := p.str("label")
+	c.mu.Lock()
+	if c.creating == nil {
+		c.creating = map[string]*Backend{}
+	}
+	c.creating[id] = b
+	c.mu.Unlock()
 	c.hook(id, func(r msg) bool {
+		c.mu.Lock()
+		delete(c.creating, id)
+		c.mu.Unlock()
 		if _, failed := r["error"]; failed {
 			c.d.mgr.Release(b)
 			return true
