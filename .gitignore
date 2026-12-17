@@ -1,2 +1,5 @@
 rex-dispatch
-rex-dispatch-linux-amd64
+rex-dispatch-linux-*
+rex-dispatch-darwin-*
+archil-rex
+dist/

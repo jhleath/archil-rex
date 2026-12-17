@@ -92,8 +92,9 @@ func callRex(ctx context.Context, sock, method string, payload any) (msg, error)
 	return c.call(method, payload)
 }
 
-// keepDashboard keeps a "sandboxes" session in the lobby whose terminal shows
-// `rex-dispatch status --watch`. Clients see it beside their sessions.
+// keepDashboard keeps a "rex-dispatch" session in the lobby whose terminal
+// runs the dashboard, `rex-dispatch status -watch`. Clients see it beside
+// their sessions.
 func (d *Dispatcher) keepDashboard(ctx context.Context, statusSock string) {
 	self, err := os.Executable()
 	if err != nil {
@@ -192,6 +193,38 @@ func runStatus(args []string) int {
 	return runTUI(client)
 }
 
+// archilLogin signs rex-dispatch in to Archil, in this terminal.
+func archilLogin(client *http.Client, archil []string) {
+	if len(archil) == 0 {
+		archil = []string{"archil"}
+	}
+	fmt.Print(bannerText())
+	fmt.Print("  Signing in to Archil. Open the link below and approve it.\n\n")
+	cmd := exec.Command(archil[0], append(archil[1:], "login", "--no-browser")...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err := cmd.Run()
+	if err == nil {
+		fmt.Print("\n  Setting up ssh to your sandboxes…\n")
+		var r struct{ Error string }
+		resp, perr := client.Post("http://rex-dispatch/api/archil/signed-in", "application/json", nil)
+		if perr == nil {
+			_ = json.NewDecoder(resp.Body).Decode(&r)
+			resp.Body.Close()
+			if r.Error != "" {
+				perr = errors.New(r.Error)
+			}
+		}
+		err = perr
+	}
+	if err != nil {
+		fmt.Printf("\n  \x1b[31m%v\x1b[0m\n  Going back in a moment.\n", err)
+		time.Sleep(5 * time.Second)
+		return
+	}
+	fmt.Print("\n  \x1b[32m✓ Signed in to Archil.\x1b[0m\n")
+	time.Sleep(time.Second)
+}
+
 // openTemplate connects this terminal to the template sandbox until the
 // person leaves it, then asks rex-dispatch to refresh the spares.
 func openTemplate(client *http.Client, what string) {
@@ -236,12 +269,20 @@ type statusView struct {
 	} `json:"claude"`
 	Backends []backendInfo `json:"backends"`
 	Options  struct {
-		Spares   int    `json:"spares"`
-		OnClose  string `json:"on_close"`
-		HTTP     string `json:"http"`
-		StateDir string `json:"state_dir"`
+		Spares   int      `json:"spares"`
+		OnClose  string   `json:"on_close"`
+		HTTP     string   `json:"http"`
+		Archil   []string `json:"archil"`
+		StateDir string   `json:"state_dir"`
 	} `json:"options"`
 	Socket string `json:"socket"`
+	Ready  bool   `json:"ready"`
+	Setup  struct {
+		Archil   bool     `json:"archil"`
+		Template string   `json:"template"`
+		Log      []string `json:"log"`
+		Error    string   `json:"error"`
+	} `json:"setup"`
 }
 
 func (st statusView) table(interactive bool) string {

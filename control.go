@@ -444,6 +444,10 @@ func (c *ClientConn) handleBootstrap(id string, m msg, p msg) {
 }
 
 func (c *ClientConn) handleCreate(id, method string, raw []byte, p msg) {
+	if !c.d.mgr.Ready() {
+		c.send(errorResponse(id, "unavailable", errNotReady.Error(), http.StatusServiceUnavailable))
+		return
+	}
 	if cmd := c.d.cfg.SessionCommand; cmd != "" {
 		if changed, ok := withStartCommand(p, cmd); ok {
 			m, _ := parseMsg(raw)

@@ -54,11 +54,14 @@ type Dispatcher struct {
 	lobbySock string
 	tickets   ticketStore
 
+	onb     *onboarding
+	onbKick chan struct{}
+
 	clientsMu sync.Mutex
 	clients   map[*ClientConn]bool
 
 	dashMu      sync.Mutex
-	dashboardID string // the lobby's read-only "sandboxes" session
+	dashboardID string // the lobby's "rex-dispatch" dashboard session
 }
 
 // sessions lists every session the client sees: the dashboard, then every
@@ -153,7 +156,8 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 	go mgr.RunPool(ctx)
 	go mgr.RunIdle(ctx)
 
-	d := &Dispatcher{cfg: cfg, log: log, mgr: mgr, lobbySock: lobbySock, clients: map[*ClientConn]bool{}}
+	d := &Dispatcher{cfg: cfg, log: log, mgr: mgr, lobbySock: lobbySock, clients: map[*ClientConn]bool{},
+		onb: &onboarding{}, onbKick: make(chan struct{}, 1)}
 
 	// Anything that isn't the control or data socket goes to the lobby.
 	lobbyProxy := &httputil.ReverseProxy{
@@ -172,6 +176,7 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 	mux.HandleFunc(dataPath, d.serveData)
 	mux.Handle("/", lobbyProxy)
 
+	_ = os.MkdirAll(filepath.Dir(cfg.Listen), 0o700)
 	_ = os.Remove(cfg.Listen)
 	ln, err := net.Listen("unix", cfg.Listen)
 	if err != nil {
@@ -209,6 +214,8 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 	})
 	local.HandleFunc("POST /api/backends/{name}/{action}", d.serveBackendAction)
 	local.HandleFunc("POST /api/settings", d.serveSettings)
+	local.HandleFunc("POST /api/archil/signed-in", d.serveArchilSignedIn)
+	local.HandleFunc("POST /api/template/retry", d.serveRetryTemplate)
 	ssrv := &http.Server{Handler: local, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = ssrv.Serve(sln) }()
 	go func() {
@@ -239,6 +246,7 @@ func run(cfg *Config, prov Provider, log *slog.Logger) error {
 	if cfg.Dashboard {
 		go d.keepDashboard(ctx, statusSock)
 	}
+	go d.onboard(ctx)
 	log.Info("rex-dispatch ready", "listen", cfg.Listen, "spares", cfg.Spares, "on_close", cfg.OnClose)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

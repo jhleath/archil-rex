@@ -60,7 +60,17 @@ func runTUI(client *http.Client) int {
 			_ = term.Restore(t.fd, raw)
 		}
 		fmt.Print("\x1b[H\x1b[2J\x1b[?25h")
-		openTemplate(client, what)
+		if what == "archil-login" {
+			t.mu.Lock()
+			var cmd []string
+			if t.st != nil {
+				cmd = t.st.Options.Archil
+			}
+			t.mu.Unlock()
+			archilLogin(client, cmd)
+		} else {
+			openTemplate(client, what)
+		}
 		t.refresh()
 	}
 }
@@ -257,6 +267,17 @@ func (t *tui) handle(k string) {
 		t.searching = false
 		return
 	}
+	if t.view == "" && t.setupStep() != 0 {
+		switch step := t.setupStep(); {
+		case k == "enter" && step == 1:
+			t.leave = "archil-login"
+		case (k == "enter" || k == "r") && step == 2 && t.st.Setup.Template == "failed":
+			t.post("/api/template/retry", map[string]any{}, "Trying again.")
+		case k == "enter" && step == 3:
+			t.leave = "login"
+		}
+		return
+	}
 	if t.view == "settings" {
 		spares := 0
 		loggedIn := false
@@ -450,6 +471,24 @@ func (t *tui) frame(w, h int) string {
 		case t.confirm == "signout":
 			foot = sYellow + " Sign out? New sandboxes won't be signed in to Claude. Press y to sign out, anything else to stay." + sOff
 		case t.message != "" && time.Since(t.msgAt) < 6*time.Second:
+			foot = " " + t.message
+		}
+		add(foot)
+		if len(lines) > h {
+			lines = lines[:h]
+		}
+		return strings.Join(lines, clearToEOL+"\r\n")
+	}
+
+	if step := t.setupStep(); step != 0 {
+		for _, l := range t.setupLines(step, w) {
+			add(l)
+		}
+		for len(lines) < h-1 {
+			add("")
+		}
+		foot := sDim + " tab settings" + sOff
+		if t.message != "" && time.Since(t.msgAt) < 6*time.Second {
 			foot = " " + t.message
 		}
 		add(foot)
@@ -842,5 +881,78 @@ func (t *tui) settingsLines(w int) []string {
 		add(" " + sBold + pad("Web page", 17) + sOff + "http://" + st.Options.HTTP)
 	}
 	add(" " + sBold + pad("State", 17) + sOff + st.Options.StateDir)
+	return out
+}
+
+// setupStep is the first-run step to do next: 1 sign in to Archil, 2 build
+// the template, 3 sign in to Claude, or 0 when there's nothing left. Callers
+// hold t.mu.
+func (t *tui) setupStep() int {
+	st := t.st
+	switch {
+	case st == nil:
+		return 0
+	case !st.Setup.Archil && !st.Ready:
+		return 1
+	case !st.Ready:
+		return 2
+	case !st.Claude.LoggedIn:
+		return 3
+	}
+	return 0
+}
+
+// setupLines draws the first-run steps. Callers hold t.mu.
+func (t *tui) setupLines(step, w int) []string {
+	var out []string
+	add := func(s string) { out = append(out, s) }
+	for _, l := range strings.Split(strings.Trim(bannerText(), "\n"), "\n") {
+		add(l)
+	}
+	add("")
+	add(" Welcome. Three steps, and every new session on this host gets a sandbox of its own, running Claude.")
+	add("")
+	item := func(n int, title, detail, action string) {
+		mark := sDim + fmt.Sprintf(" %d ", n) + sOff
+		switch {
+		case n < step:
+			mark = sGreen + " ✓ " + sOff
+		case n == step:
+			mark = sBold + sCyan + fmt.Sprintf(" %d ", n) + sOff
+		}
+		head := mark + " " + sBold + title + sOff
+		if n == step && action != "" {
+			head += "   " + sRev + " " + action + " " + sOff
+		}
+		add(head)
+		for _, l := range wrap(detail, max(20, w-8)) {
+			add("     " + sDim + l + sOff)
+		}
+		add("")
+	}
+	st := t.st
+	item(1, "Sign in to Archil", "rex-dispatch makes a sandbox for each session with your Archil account. Signing in opens a link where you approve it; nothing to copy.", "press enter")
+	tmplDetail := "A sandbox with Rex and Claude Code installed, which every session is a copy of. Building it takes a few minutes, and starts by itself."
+	action := ""
+	if step == 2 {
+		switch st.Setup.Template {
+		case "failed":
+			tmplDetail = "Building the template failed: " + st.Setup.Error
+			action = "press r to try again"
+		default:
+			action = "building…"
+		}
+	}
+	item(2, "Build the template", tmplDetail, action)
+	if step == 2 && len(st.Setup.Log) > 0 {
+		out = out[:len(out)-1]
+		for _, l := range st.Setup.Log {
+			add("     " + sDim + "│ " + oneLine(l) + sOff)
+		}
+		add("")
+	}
+	item(3, "Sign in to Claude", "Makes a long-lived token for your sandboxes, so every session starts signed in.", "press enter")
+	add(" " + sDim + "Then press ⌘N on this host for a new session. Press t later to change what's in the template:" + sOff)
+	add(" " + sDim + "tools, repositories, credentials." + sOff)
 	return out
 }

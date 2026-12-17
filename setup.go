@@ -192,7 +192,9 @@ func (s *Setup) serveStatus(w http.ResponseWriter, r *http.Request) {
 		"claude":   map[string]any{"logged_in": loggedIn, "logged_in_at": at},
 		"login":    login,
 		"backends": s.d.mgr.Snapshot(),
-		"options":  map[string]any{"spares": s.d.mgr.SpareCount(), "http": s.d.cfg.HTTP, "state_dir": s.d.cfg.StateDir, "on_close": s.d.cfg.OnClose, "keep_awake": s.d.cfg.KeepAwake},
+		"setup":    s.d.onb.view(),
+		"ready":    s.d.mgr.Ready(),
+		"options":  map[string]any{"archil": s.archilCommand(), "spares": s.d.mgr.SpareCount(), "http": s.d.cfg.HTTP, "state_dir": s.d.cfg.StateDir, "on_close": s.d.cfg.OnClose, "keep_awake": s.d.cfg.KeepAwake},
 	})
 }
 
@@ -559,7 +561,7 @@ func screenTail(text string, n int) string {
 }
 
 // adoptToken picks up a token saved in the template by `rex-dispatch login`
-// or the template session, and gives it to the sandboxes that are open.
+// or in the template, and gives it to the sandboxes that are open.
 func (s *Setup) adoptToken(ctx context.Context) {
 	out, _ := s.sshRun(ctx, s.dest(), "cat "+tokenProfilePath+" 2>/dev/null", nil)
 	tok := tokenPattern.FindString(string(out))
@@ -582,4 +584,15 @@ func (s *Setup) adoptToken(ctx context.Context) {
 		}
 		return err
 	})
+}
+
+// archilCommand is how to run the Archil CLI as rex-dispatch does.
+func (s *Setup) archilCommand() []string {
+	if a, ok := s.d.mgr.prov.(*ArchilProvider); ok {
+		if a.Profile != "" {
+			return []string{a.CLI, "--profile", a.Profile}
+		}
+		return []string{a.CLI}
+	}
+	return nil
 }

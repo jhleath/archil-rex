@@ -66,12 +66,14 @@ type Manager struct {
 	statusMu    sync.Mutex
 	statusCache map[string]string
 	statusAt    time.Time
+	statusErr   string
 
 	template  *Backend
 	retiring  map[string]bool
 	failedAt  time.Time
 	failures  int
-	broadcast func(event msg) // tells every client about a change
+	readyCh   chan struct{} // closed once setup is done and forks can be made
+	readyOnce sync.Once
 }
 
 type persisted struct {
@@ -82,7 +84,7 @@ type persisted struct {
 }
 
 func NewManager(cfg *Config, prov Provider, log *slog.Logger) (*Manager, error) {
-	m := &Manager{cfg: cfg, prov: prov, log: log, backends: map[string]*Backend{}, retiring: map[string]bool{}, kick: make(chan struct{}, 1)}
+	m := &Manager{cfg: cfg, prov: prov, log: log, backends: map[string]*Backend{}, retiring: map[string]bool{}, kick: make(chan struct{}, 1), readyCh: make(chan struct{})}
 	m.template = &Backend{
 		Name: prov.TemplateName(), Ready: true, template: true, m: m,
 		Sessions: map[string]string{}, provisioned: make(chan struct{}),
@@ -406,7 +408,7 @@ func (m *Manager) newBackend(spare bool) *Backend {
 		}
 		if err == nil {
 			// A fork carries whatever sessions the template had open, such as
-			// the template session itself. Start clean.
+			// any left by earlier versions of rex-dispatch. Start clean.
 			err = clearSessions(ctx, sock)
 		}
 		if err == nil {
@@ -495,6 +497,11 @@ func (m *Manager) refill() {
 
 // RunPool keeps cfg.Spares spare backends provisioned.
 func (m *Manager) RunPool(ctx context.Context) {
+	select {
+	case <-m.readyCh:
+	case <-ctx.Done():
+		return
+	}
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
@@ -804,12 +811,18 @@ func (m *Manager) machineStatuses() map[string]string {
 	defer cancel()
 	st, err := m.prov.Statuses(ctx)
 	if err != nil {
-		m.log.Warn("listing machine statuses", "err", err)
+		// Try again in a while, and say so once rather than every time.
+		m.statusAt = time.Now()
+		if msg := err.Error(); msg != m.statusErr {
+			m.statusErr = msg
+			m.log.Warn("listing machine statuses", "err", err)
+		}
 		if m.statusCache != nil {
 			return m.statusCache
 		}
 		return map[string]string{}
 	}
+	m.statusErr = ""
 	m.statusCache, m.statusAt = st, time.Now()
 	return st
 }
@@ -886,4 +899,18 @@ func (m *Manager) SpareCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.cfg.Spares
+}
+
+// SetReady notes that setup is done: the template exists and sandboxes can
+// be made.
+func (m *Manager) SetReady() { m.readyOnce.Do(func() { close(m.readyCh) }) }
+
+// Ready reports whether setup is done.
+func (m *Manager) Ready() bool {
+	select {
+	case <-m.readyCh:
+		return true
+	default:
+		return false
+	}
 }

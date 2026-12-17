@@ -1,31 +1,125 @@
-# rex-dispatch
+# archil-rex
 
-Every [Rex](https://www.superlogical.com/rex) session in a sandbox of its own.
+Every [Rex](https://www.superlogical.com/rex) session in an
+[Archil](https://archil.com) sandbox of its own, with Claude Code running.
 
-rex-dispatch is a small server that Rex connects to like any other host. When
-you press ⌘N on it, it forks a fresh [Archil](https://archil.com) sandbox
-from a template that has Rex and Claude Code installed, and opens the session
-there. Close the session and the sandbox goes away. Sessions survive your
-laptop sleeping, and the sandboxes pause on their own when nothing is
-happening in them.
+`rex-dispatch` is a small server that Rex connects to like any other host.
+Press ⌘N on it and you get a new session in a fresh sandbox, copied from a
+template that has Rex, Claude Code, and whatever else you put there. Exit
+Claude and the sandbox goes away. Sandboxes pause when nothing is happening
+in them, and wake when you come back.
 
 ```
- Rex app ──► rex-dispatch ──┬──► lobby (a local Rex server with no sessions)
-                            ├──► sandbox A: Rex server, session 1
-                            ├──► sandbox B: Rex server, session 2
-                            └──► sandbox C: spare, ready for the next ⌘N
+ Rex app ──ssh──► rex-dispatch ──┬──► lobby (a Rex server for the dashboard)
+                                 ├──► sandbox A: Rex server, session 1
+                                 ├──► sandbox B: Rex server, session 2
+                                 └──► sandbox C: spare, ready for the next ⌘N
 ```
+
+## Install
+
+You need Rex, and the Archil CLI signed in to your account:
+
+```sh
+npm install -g archil
+archil login
+```
+
+Then run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jhleath/archil-rex/main/install.sh | sh
+```
+
+This makes one small, always-on sandbox called `rex-dispatch` (1 vCPU, 2 GB)
+and runs rex-dispatch in it. Run it again to update.
+
+In Rex, choose **Add Host…** and enter `ssh://rex-dispatch.archil`. Open the
+**rex-dispatch** session on that host, and follow the three steps there:
+
+1. **Sign in to Archil.** rex-dispatch makes sandboxes with your account.
+   It shows a link; approve it in the Archil console. That creates an API key
+   named "CLI on rex-dispatch", which you can revoke at any time. There's no
+   key to copy.
+2. **Build the template.** This starts by itself and takes a couple of
+   minutes. If you already have a template from an earlier install, it's
+   reused.
+3. **Sign in to Claude.** Open the link, paste the code. This makes a
+   long-lived token that every sandbox starts with.
+
+Then press ⌘N.
+
+### Running it on your own machine instead
+
+```sh
+make
+./rex-dispatch
+```
+
+In Rex, choose **Add Host…** and paste `~/.local/state/rex-dispatch/rex.sock`.
+The same steps appear in the rex-dispatch session. Sessions keep running when
+your laptop sleeps, but you can only reach them from that laptop.
+
+## The dashboard
+
+Besides your own sessions, the host lists one more, `rex-dispatch`, with a
+dashboard in it. Press **Tab** to switch between its two views.
+
+**Sandboxes** lists every session: the title Claude gave it, whether its
+machine is running or paused, and what Claude is doing (working, waiting on
+you, idle). Below the list is a summary of the selected session: what you
+asked, Claude's last reply, cost, and lines changed.
+
+| Key | |
+| --- | --- |
+| `↑` `↓` | Select |
+| `/` | Search sessions, summaries included |
+| `a` | Archive: pause the sandbox and hide the session from Rex |
+| `r` | Restore an archived session |
+| `x` | Delete a session and its sandbox |
+| `s` | Refresh the summary |
+| `t` | Open the template |
+
+**Settings** signs you in to Claude again, or out, opens the template, and
+changes how many spare sandboxes are kept ready.
+
+### The template
+
+Press `t` to open the template sandbox, in the dashboard's terminal, with
+Claude running in it. Ask it for what every session should start with: tools,
+languages, repositories, dotfiles. Exit Claude to get back. The template is
+then paused and the spares are replaced, so the next ⌘N has your changes.
+
+Credentials you add to the template are copied into every sandbox. For
+GitHub, use a fine-grained token limited to the repositories you need.
+
+## Sleeping and waking
+
+- A session's sandbox is **paused** when nobody has typed into it for
+  `-idle-pause` (5 minutes) and nothing in it reports that it's working.
+- **Claude Code keeps it awake** while it runs a turn, and while background
+  shells it started are still running. It reports this to Rex with the
+  [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status),
+  and rex-dispatch watches it.
+- The session stays in Rex while its sandbox is paused. **Typing into it
+  resumes the sandbox**, in a few seconds, where it left off.
+- Programs that don't report their status, such as a dev server you started
+  yourself, don't keep a sandbox awake.
+- **Exiting Claude** closes the session and deletes its sandbox (see
+  `-on-close`). To keep one for later, archive it instead.
 
 ## How it works
 
 Rex clients talk to a server over two WebSockets: a control socket
-(`/api/control`, JSON requests, responses and events) and a data socket
-(`/api/data`, the terminal's bytes). rex-dispatch speaks both:
+(`/api/control`: JSON requests, responses and events) and a data socket
+(`/api/data`: the terminal's bytes). rex-dispatch speaks both:
 
 - **Requests about a session** (keys, resizes, tabs, splits, screen reads)
-  go to the sandbox that holds the session.
+  go to the sandbox that holds the session, over an ssh forward to the Rex
+  server running there.
 - **Requests about the server as a whole** (its version, keymap, status) go
-  to the *lobby*, a private Rex server rex-dispatch runs alongside itself.
+  to the *lobby*, a private Rex server rex-dispatch runs alongside itself,
+  which also holds the dashboard.
 - **Creating a session** takes a spare sandbox (or forks a new one) and
   creates the session there.
 - **Terminal data** is spliced straight through: rex-dispatch notes which
@@ -33,103 +127,7 @@ Rex clients talk to a server over two WebSockets: a control socket
 - **Listing sessions** answers from rex-dispatch's own records, so listing
   doesn't wake every sandbox.
 
-Each sandbox runs a real Rex server, so everything Rex does works as usual,
-including restoring sessions and resuming Claude Code.
-
-### Sleeping and waking
-
-Archil pauses a sandbox after a while with no connections into it (30
-minutes for the template made below). A paused sandbox is frozen, not
-stopped: everything picks up where it was when it wakes.
-
-- While a Rex client has a session open, rex-dispatch stays connected to its
-  sandbox, so it stays awake.
-- When nothing has used a sandbox for `-idle-timeout` (10 minutes),
-  rex-dispatch disconnects, and Archil pauses it later.
-- **While Claude Code is working**, the sandbox stays awake even with no
-  client connected. Claude Code reports its state to Rex with the
-  [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status),
-  and rex-dispatch watches it. Once Claude is done, or waiting on you, the
-  sandbox is let go. Turn this off with `-keep-awake=false`.
-- Opening the session again wakes the sandbox.
-
-Programs that don't report their status, such as a dev server you started
-yourself, don't keep a sandbox awake.
-
-## Setup
-
-You need the [Archil CLI](https://archil.com), signed in, and Rex.
-
-1. **Make the template sandbox.** This installs Rex and Claude Code in a new
-   sandbox and runs the Rex server as a sandbox service:
-
-   ```sh
-   scripts/make-template.sh            # makes rex-claude-template
-   ```
-
-2. **Build and run rex-dispatch.** `make` also builds a Linux copy, which
-   rex-dispatch installs in the template to run the template session:
-
-   ```sh
-   make
-   ./rex-dispatch
-   ```
-
-3. **Add the host to Rex.** In Rex, choose **Add Host…** and paste
-   `~/.local/state/rex-dispatch/rex.sock`. That's the last step outside Rex.
-
-4. **Open the `rex-dispatch` session and press `t`.** The first time, it asks
-   you to sign in to Claude: open the link, paste the code. That makes a
-   long-lived token that every sandbox starts with. Then Claude opens in the
-   template, ready to set it up: tell it what tools to install and which
-   repositories to clone. Leave Claude and the shell to get back to the table.
-
-Press ⌘N on the host for a session in a fresh sandbox, with Claude running.
-
-## The `rex-dispatch` session
-
-Besides your own sessions, the host lists one more, `rex-dispatch`, with a
-dashboard in it. Press **Tab** to switch between its two views.
-
-**Sandboxes** lists every session: what Claude called it, whether its
-machine is running or paused, and what Claude is doing (working, waiting on
-you, idle). Below the list is a summary of the selected session: what you
-asked, Claude's last reply, cost and lines changed. Keys:
-
-| Key | |
-| --- | --- |
-| `↑` `↓` | Select |
-| `/` | Search sessions, including their summaries |
-| `a` | Archive: pause the sandbox and hide the session from Rex |
-| `r` | Restore an archived session |
-| `x` | Delete a session and its sandbox |
-| `s` | Refresh the summary |
-| `t` | Open the template |
-
-**Settings** signs you in to Claude (again) or out, opens the template, and
-changes how many spare sandboxes are kept ready.
-
-Opening the template (`t`) runs Claude in the template sandbox, in that
-terminal. Whatever you change there, every new session starts with. Exit
-Claude to get back; the template is paused and the spares are replaced, so
-the next ⌘N has your changes. `rex-dispatch status` prints the table.
-
-## Idle sandboxes
-
-A session's sandbox is paused when nobody has typed into it for
-`-idle-pause` (5 minutes) and nothing in it reports that it's working.
-Claude Code reports working while it runs a turn and while background shells
-it started are still running, so those keep the sandbox awake. The session
-stays in Rex; typing into it resumes the sandbox in a few seconds.
-
-Exiting Claude closes the session, which deletes its sandboxes (see
-`-on-close`). To keep one for later without paying for it, archive it.
-
-Credentials you add to the template are copied into every sandbox. For
-GitHub, prefer a fine-grained token limited to the repositories you need.
-
-A setup page at <http://127.0.0.1:7298> shows the same status, and can also
-sign you in to Claude.
+Each sandbox runs a real Rex server, so everything Rex does works as usual.
 
 ## Options
 
@@ -138,27 +136,32 @@ sign you in to Claude.
 | `-template` | `rex-claude-template` | Sandbox new sessions are forked from |
 | `-spares` | `1` | Spare sandboxes to keep ready, so ⌘N is instant (also in Settings) |
 | `-on-close` | `delete` | What to do with a closed session's sandbox: `delete`, `pause`, or `keep` |
-| `-idle-timeout` | `10m` | Disconnect from an unused sandbox after this long |
+| `-idle-pause` | `5m` | Pause a sandbox after this long without input while nothing in it works (`0`: never) |
+| `-idle-timeout` | `10m` | Disconnect from a sandbox nobody is using after this long |
 | `-keep-awake` | `true` | Keep a sandbox awake while a program in it reports it is working |
-| `-session-command` | `claude` | What a new session's first tab runs (a shell is left when it exits) |
+| `-session-command` | `claude` | What a new session's first tab runs; the tab closes when it exits |
 | `-dashboard` | `true` | List the `rex-dispatch` dashboard session |
-| `-idle-pause` | `5m` | Pause a sandbox after this long without input while nothing in it works (`0` never) |
-| `-http` | `127.0.0.1:7298` | Setup page address (empty turns it off) |
-| `-http-token` | | Token the setup page asks for; generated when `-http` isn't a loopback address |
+| `-http` | `127.0.0.1:7298` | A status and sign-in web page (empty turns it off) |
+| `-http-token` | | Token the web page asks for; generated when `-http` isn't a loopback address |
 | `-listen` | `STATE_DIR/rex.sock` | Socket Rex connects to |
 | `-state-dir` | `~/.local/state/rex-dispatch` | State, sockets, and the lobby |
+| `-archil` | `archil` | The Archil CLI |
 | `-archil-profile` | | Archil profile to use |
 | `-rex` | `rex` | Rex binary for the lobby |
 
 ## Security
 
-Anyone who can open rex-dispatch's socket can run programs in every sandbox,
-so it is created readable only by you. The setup page listens on
-`127.0.0.1` by default and refuses requests from other web pages. On any
-other address it requires a token: rex-dispatch prints a link ending in
-`?token=…` that signs the browser in. The Claude
-token is kept in `STATE_DIR/setup.json` (mode 0600) and in the template at
-`/etc/profile.d/claude-code-token.sh`.
+- Anyone who can open rex-dispatch's socket can run programs in every
+  sandbox, so it is readable only by its owner. When it runs in a sandbox,
+  reaching it takes ssh access to that sandbox, which Archil grants to your
+  account.
+- The Archil API key rex-dispatch uses is its own, made when you approve its
+  sign-in, and lives only in the `rex-dispatch` sandbox.
+- The Claude token is kept in `STATE_DIR/setup.json` (mode 0600), and in
+  each sandbox at `/etc/profile.d/claude-code-token.sh`.
+- The web page listens on `127.0.0.1` by default and refuses requests from
+  other web pages. On any other address it requires a token. The hosted
+  install turns it off.
 
 ## Status
 

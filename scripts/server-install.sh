@@ -1,0 +1,50 @@
+#!/bin/sh
+# Runs inside the rex-dispatch sandbox, as root: installs or updates
+# rex-dispatch and what it needs, and runs it as a sandbox service. Rex
+# reaches it at the usual Rex socket, so the host is just ssh://<sandbox>.
+set -eu
+
+repo=${REX_DISPATCH_REPO:-jhleath/archil-rex}
+export DEBIAN_FRONTEND=noninteractive
+
+# Archil names the API key rex-dispatch makes after this machine.
+hostname "${REX_DISPATCH_SANDBOX:-rex-dispatch}" 2>/dev/null || true
+
+echo "  packages…"
+apt-get update -qq
+apt-get install -y -qq curl ca-certificates openssh-client nodejs npm python3 >/dev/null
+
+# Sandboxes have the Archil disk client at /usr/local/bin/archil, so the CLI
+# goes in a place of its own.
+echo "  the Archil CLI…"
+npm install -g --silent --prefix /opt/archil-cli archil >/dev/null
+
+echo "  Rex…"
+curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --tarball --channel preview >/dev/null
+
+echo "  rex-dispatch…"
+case "$(uname -m)" in
+  x86_64|amd64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) echo "unsupported machine: $(uname -m)" >&2; exit 1 ;;
+esac
+if [ -n "${REX_DISPATCH_BINARY:-}" ]; then
+  cp "$REX_DISPATCH_BINARY" /usr/local/bin/rex-dispatch.new
+else
+  curl -fsSL -o /usr/local/bin/rex-dispatch.new \
+    "https://github.com/$repo/releases/latest/download/rex-dispatch-linux-$arch"
+fi
+chmod 755 /usr/local/bin/rex-dispatch.new
+mv /usr/local/bin/rex-dispatch.new /usr/local/bin/rex-dispatch
+
+echo "  the service…"
+if archil-sandbox services get rex-dispatch >/dev/null 2>&1; then
+  archil-sandbox services restart rex-dispatch >/dev/null
+else
+  archil-sandbox services create rex-dispatch --dir /root \
+    --env HOME=/root --env USER=root --env SHELL=/bin/bash --env LANG=C.UTF-8 \
+    --env PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    -- /usr/local/bin/rex-dispatch -listen /root/.local/state/rex/run/server.sock -http "" \
+       -archil /opt/archil-cli/bin/archil >/dev/null
+fi
+echo "  rex-dispatch is running."

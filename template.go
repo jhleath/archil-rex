@@ -23,17 +23,16 @@ import (
 	"github.com/creack/pty"
 )
 
-// The template session is a session on the template machine itself. It is
-// how a person customizes what every new session starts with: they open it,
-// sign in to Claude if needed, and ask Claude to install tools, clone
-// repositories, and so on. When they're done, the spares are replaced with
-// fresh forks.
+// Pressing t in the dashboard opens the template machine itself, in the
+// dashboard's terminal. It is how a person customizes what every new session
+// starts with: they sign in to Claude if needed, and ask Claude to install
+// tools, clone repositories, and so on. When they leave, the template is
+// paused and the spares are replaced with fresh forks.
 //
-// It runs `rex-dispatch template-session`, from a copy of this program that
-// the dispatcher installs in the template.
+// It runs `rex-dispatch template-session` (or `rex-dispatch login`) over ssh,
+// from a copy of this program that the dispatcher installs in the template.
 
 const (
-	templateLabel  = "template"
 	remoteHelper   = "/usr/local/bin/rex-dispatch"
 	claudeConfig   = "/root/.claude.json"
 	templatePrompt = `You are running inside the rex-dispatch *template* sandbox, an Archil sandbox that every new Rex session is forked from. Anything you install, configure, or clone here (outside /tmp) is copied into every future session's sandbox. The person opened this session to customize that starting point.

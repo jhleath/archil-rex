@@ -1,4 +1,4 @@
-module github.com/archil/rex-dispatch
+module github.com/jhleath/archil-rex
 
 go 1.26.1
 
