@@ -77,9 +77,19 @@ func (d *Dispatcher) keepDashboard(ctx context.Context, statusSock string) {
 func (d *Dispatcher) restartDashboard(ctx context.Context, sid string, command []string) {
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	view, err := callRex(cctx, d.lobbySock, "session.view", map[string]any{"session_id": sid})
+	// Writing to a session's terminals takes a connection attached to it.
+	c, err := dialRexConn(cctx, d.lobbySock)
 	if err != nil {
-		d.log.Warn("dashboard: looking at the restored session", "err", err)
+		d.log.Warn("dashboard: connecting to the lobby", "err", err)
+		return
+	}
+	defer c.Close()
+	if dl, ok := cctx.Deadline(); ok {
+		_ = c.ws.SetReadDeadline(dl)
+	}
+	view, err := c.call("session.attach", map[string]any{"session_id": sid})
+	if err != nil {
+		d.log.Warn("dashboard: attaching to the restored session", "err", err)
 		return
 	}
 	quoted := make([]string, len(command))
@@ -94,7 +104,7 @@ func (d *Dispatcher) restartDashboard(ctx context.Context, sid string, command [
 			continue
 		}
 		seen[bid] = true
-		_, err := callRex(cctx, d.lobbySock, "block.method", map[string]any{
+		_, err := c.call("block.method", map[string]any{
 			"session_id": sid, "block_id": bid, "method": "write", "args": map[string]any{"data": line},
 		})
 		if err != nil {
