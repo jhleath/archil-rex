@@ -181,8 +181,19 @@ func (b *Backend) watch(sock string, stop chan struct{}) {
 					} `json:"records"`
 				}
 				_ = json.Unmarshal(m["payload"], &p)
-				for _, r := range p.Records {
-					setRecord(blockID, r.ID, r.State)
+				// The answer is the block's whole status: it replaces what
+				// was known, so a record that ended unseen can't linger.
+				for k := range states {
+					if strings.HasPrefix(k, blockID+"/") {
+						delete(states, k)
+					}
+				}
+				for i, r := range p.Records {
+					id := r.ID
+					if id == "" {
+						id = fmt.Sprint(i)
+					}
+					setRecord(blockID, id, r.State)
 				}
 				update()
 			}
@@ -212,12 +223,13 @@ func (b *Backend) watch(sock string, stop chan struct{}) {
 			e := ev.Payload.Event
 			switch {
 			case e.Type == "block_event" && e.Payload.Name == "program_status_changed":
-				state := ""
-				if e.Payload.Payload.Record != nil {
-					state = e.Payload.Payload.Record.State
+				// Ask for the block's whole status rather than applying the
+				// change: records in events and in answers aren't always
+				// keyed alike, and a mismatch once kept a finished Claude
+				// "working", and its sandbox awake, for seven hours.
+				if e.Payload.BlockID != "" {
+					askStatus(ev.Payload.SessionID, e.Payload.BlockID)
 				}
-				setRecord(e.Payload.BlockID, e.Payload.Payload.ID, state)
-				update()
 			case strings.Contains(e.Type, "closed") || strings.Contains(e.Type, "removed"):
 				checkEmpty(ev.Payload.SessionID)
 				for k := range states {
