@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jhleath/archil-rex/internal/api"
@@ -20,6 +21,8 @@ func (d *Dispatcher) keepDashboard(ctx context.Context, statusSock string) {
 		d.log.Warn("dashboard: finding own binary", "err", err)
 		return
 	}
+	command := []string{self, "status", "-watch", "-socket", statusSock}
+	first := true
 	for {
 		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		list, err := callRex(cctx, d.lobbySock, "session.list", nil)
@@ -35,12 +38,18 @@ func (d *Dispatcher) keepDashboard(ctx context.Context, statusSock string) {
 					found = s.SessionID
 				}
 			}
+			if found != "" && first {
+				// The lobby restored the session from before a restart, so
+				// that clients keep it, but its terminal came back as a bare
+				// shell: start the dashboard in it again.
+				d.restartDashboard(ctx, found, command)
+			}
 			if found == "" {
 				cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 				created, err := callRex(cctx, d.lobbySock, "session.create", map[string]any{
 					"label": dashboardLabel,
 					"initial_windows": []any{
-						dashboardWindow("dashboard", []string{self, "status", "-watch", "-socket", statusSock}),
+						dashboardWindow("dashboard", command),
 					},
 				})
 				cancel()
@@ -53,11 +62,45 @@ func (d *Dispatcher) keepDashboard(ctx context.Context, statusSock string) {
 			d.dashMu.Lock()
 			d.dashboardID = found
 			d.dashMu.Unlock()
+			first = false
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(30 * time.Second):
+		}
+	}
+}
+
+// restartDashboard runs the dashboard in each terminal of a restored
+// session, in place of the shell there.
+func (d *Dispatcher) restartDashboard(ctx context.Context, sid string, command []string) {
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	view, err := callRex(cctx, d.lobbySock, "session.view", map[string]any{"session_id": sid})
+	if err != nil {
+		d.log.Warn("dashboard: looking at the restored session", "err", err)
+		return
+	}
+	quoted := make([]string, len(command))
+	for i, a := range command {
+		quoted[i] = shellQuote(a)
+	}
+	line := "exec " + strings.Join(quoted, " ") + "\n"
+	seen := map[string]bool{}
+	for _, id := range objectIDPattern.FindAll(mustJSON(view), -1) {
+		bid := string(id)
+		if !strings.HasPrefix(bid, "block:") || seen[bid] {
+			continue
+		}
+		seen[bid] = true
+		_, err := callRex(cctx, d.lobbySock, "block.method", map[string]any{
+			"session_id": sid, "block_id": bid, "method": "write", "args": map[string]any{"data": line},
+		})
+		if err != nil {
+			d.log.Warn("dashboard: restarting it in the restored session", "err", err)
+		} else {
+			d.log.Info("dashboard: restarted it in the restored session", "session", sid)
 		}
 	}
 }

@@ -56,7 +56,7 @@ func main() {
 	flag.DurationVar(&cfg.ConnectTimeout, "connect-timeout", 2*time.Minute, "how long to wait for a sandbox's Rex server to answer")
 	flag.DurationVar(&cfg.ProvisionTimeout, "provision-timeout", 5*time.Minute, "how long to wait for a new sandbox")
 	flag.BoolVar(&cfg.KeepAwake, "keep-awake", true, "keep a sandbox awake while a program in it (such as Claude Code) reports that it is working")
-	flag.DurationVar(&cfg.IdlePause, "idle-pause", 5*time.Minute, "pause a session's sandbox after this long without input while nothing in it is working (0: never)")
+	flag.DurationVar(&cfg.IdlePause, "idle-pause", 15*time.Minute, "pause a session's sandbox after this long without input or work in it (0: never)")
 	flag.StringVar(&cfg.TemplateImage, "template-image", "ghcr.io/jhleath/archil-rex-template:latest", "the image a new template starts from, with Rex and Claude Code installed (empty to install them in a plain sandbox)")
 	flag.StringVar(&cfg.SessionCommand, "session-command", "claude", "command a new session starts with, through a login shell (empty for a plain shell)")
 	flag.BoolVar(&cfg.Dashboard, "dashboard", true, "list the rex-dispatch dashboard session")

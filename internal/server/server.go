@@ -195,6 +195,8 @@ func startLobby(ctx context.Context, cfg *Config, log *slog.Logger) (string, *ex
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", nil, err
 	}
+	// The lobby restores its sessions after a restart (keepDashboard starts
+	// the dashboard again), so that clients keep the dashboard session.
 	// A new name each time: the Rex app remembers the socket it last used on
 	// a host, and must never find the lobby there again (see registry.go).
 	old, _ := filepath.Glob(filepath.Join(dir, "*.sock"))
@@ -209,7 +211,6 @@ func startLobby(ctx context.Context, cfg *Config, log *slog.Logger) (string, *ex
 	cmd := exec.Command(cfg.Rex, "server", "run",
 		"--listen", "unix://"+sock,
 		"--state-dir", filepath.Join(dir, "state"),
-		"--restore=false",
 		"--no-fs",
 		"--config", conf,
 	)

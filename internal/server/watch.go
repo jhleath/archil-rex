@@ -119,6 +119,9 @@ func (b *Backend) watch(sock string, stop chan struct{}) {
 			log.Info("a program is working; keeping backend awake")
 		case !busy && holding:
 			holding = false
+			// Count idle time from when Claude finished, not from when the
+			// person last typed: they haven't seen the answer yet.
+			b.noteInput()
 			log.Info("nothing is working; backend may go idle")
 			b.ReleaseRef()
 		}

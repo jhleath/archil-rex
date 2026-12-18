@@ -196,7 +196,7 @@ and one for terminal bytes. rex-dispatch speaks both:
 | `-template` | `rex-dispatch-template` | Sandbox new sessions are forked from |
 | `-spares` | `1` | Spare sandboxes to keep ready (also in Settings) |
 | `-on-close` | `archive` | What happens to a closed session's sandbox: `archive` (pause it and list it to reopen), `delete`, `pause`, or `keep` |
-| `-idle-pause` | `5m` | Pause a sandbox after this long without input, unless something in it is working (`0`: never) |
+| `-idle-pause` | `15m` | Pause a sandbox after this long without input, counted from when Claude last finished working (`0`: never) |
 | `-idle-timeout` | `10m` | Disconnect from a sandbox nobody is using after this long |
 | `-keep-awake` | `true` | Keep a sandbox awake while a program in it reports that it's working |
 | `-session-command` | `claude` | What a new session runs; the tab closes when it exits |
