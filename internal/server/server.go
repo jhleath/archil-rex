@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/jhleath/archil-rex/internal/report"
@@ -204,6 +206,7 @@ func startLobby(ctx context.Context, cfg *Config, log *slog.Logger) (string, *ex
 		_ = os.Remove(f)
 	}
 	sock := filepath.Join(dir, fmt.Sprintf("lobby-%d.sock", time.Now().UnixNano()%1e6))
+	carrySnapshot(filepath.Join(dir, "state", "servers"), unixEndpoint(sock), log)
 	conf := filepath.Join(dir, "init.lua")
 	if _, err := os.Stat(conf); errors.Is(err, os.ErrNotExist) {
 		_ = os.WriteFile(conf, []byte("-- Configuration for rex-dispatch's lobby server.\n"), 0o600)
@@ -247,4 +250,45 @@ func startLobby(ctx context.Context, cfg *Config, log *slog.Logger) (string, *ex
 	}
 	_ = cmd.Process.Kill()
 	return "", nil, fmt.Errorf("lobby did not start; see %s", filepath.Join(dir, "lobby.log"))
+}
+
+// carrySnapshot moves the lobby's saved sessions to where a server at
+// endpoint looks for them. Rex keys them by a hash of the endpoint, and the
+// lobby's socket has a new name each time; without this, every restart
+// would make a new dashboard session and the Rex app would lose the old one.
+func carrySnapshot(servers, endpoint string, log *slog.Logger) {
+	entries, err := os.ReadDir(servers)
+	if err != nil {
+		return
+	}
+	sum := sha256.Sum256([]byte(endpoint))
+	want := hex.EncodeToString(sum[:])
+	newest, newestAt := "", time.Time{}
+	for _, e := range entries {
+		// The last write to any of its files says when it was saved.
+		files, err := os.ReadDir(filepath.Join(servers, e.Name(), "snapshot"))
+		if err != nil || !e.IsDir() {
+			continue
+		}
+		at := time.Time{}
+		for _, f := range files {
+			if info, err := f.Info(); err == nil && info.ModTime().After(at) {
+				at = info.ModTime()
+			}
+		}
+		if newest == "" || at.After(newestAt) {
+			newest, newestAt = e.Name(), at
+		}
+	}
+	for _, e := range entries {
+		if e.Name() != newest {
+			_ = os.RemoveAll(filepath.Join(servers, e.Name()))
+		}
+	}
+	if newest == "" || newest == want {
+		return
+	}
+	if err := os.Rename(filepath.Join(servers, newest), filepath.Join(servers, want)); err != nil {
+		log.Warn("lobby: keeping its saved sessions", "err", err)
+	}
 }

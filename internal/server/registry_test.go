@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestRegisterReplacesLobby(t *testing.T) {
@@ -66,5 +67,28 @@ func TestAsOurs(t *testing.T) {
 	want := `{"listeners":[{"endpoint":"unix:///run/server.sock","addresses":["/run/server.sock"]}]}`
 	if got := string(d.asOurs([]byte(in))); got != want {
 		t.Errorf("asOurs = %s", got)
+	}
+}
+
+func TestCarrySnapshot(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"old", "older"} {
+		if err := os.MkdirAll(filepath.Join(dir, name, "snapshot"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name, "snapshot", "snapshot.db"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(filepath.Join(dir, "older", "snapshot", "snapshot.db"), past, past)
+	carrySnapshot(dir, "unix:///x/new.sock", slog.New(slog.DiscardHandler))
+	entries, _ := os.ReadDir(dir)
+	want := filepath.Base(filepath.Dir(registryEntry(dir, "unix:///x/new.sock")))
+	if len(entries) != 1 || entries[0].Name() != want {
+		t.Fatalf("got %v, want only %s", entries, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, want, "snapshot", "snapshot.db")); err != nil {
+		t.Fatalf("the newest snapshot didn't move: %v", err)
 	}
 }
