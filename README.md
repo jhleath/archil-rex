@@ -235,3 +235,7 @@ README.
 **Experimental.** Rex's client protocol isn't a published, stable interface.
 rex-dispatch is built against what Rex sends today, API revisions 24 through
 41, and may need changes as Rex evolves. Issues and pull requests are welcome.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
